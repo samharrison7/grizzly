@@ -1,0 +1,11 @@
+module grizzly
+    !! The public API: `use grizzly` is all that's needed
+    use column_mod, only: column_t, dtype_name, DT_INT32, DT_INT64, DT_REAL32, DT_REAL64, &
+        DT_LOGICAL, DT_STRING
+    use dataframe_mod, only: DataFrame
+    use expr_mod, only: expr_t, col, lit, is_null, is_not_null
+    use expr_ops_mod
+    use csv_mod, only: read_csv
+    implicit none
+    public
+end module
