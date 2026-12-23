@@ -8,7 +8,11 @@ module expr_mod
     implicit none
     private
 
-    public :: expr_t, token_t, col, lit, is_null, is_not_null, unary, binary
+    public :: expr_t, token_t, col, lit, is_null, is_not_null, unary, binary, op_name
+    public :: sum, mean, min, max, count, std, var, median, first, last, row_count
+    public :: operator(.as.)
+
+    intrinsic :: sum, min, max, count
 
     integer, parameter, public :: OP_COL = 1, OP_LIT_INT = 2, OP_LIT_REAL = 3, &
         OP_LIT_LOGICAL = 4, OP_LIT_STRING = 5
@@ -17,6 +21,10 @@ module expr_mod
     integer, parameter, public :: OP_ADD = 21, OP_SUB = 22, OP_MUL = 23, OP_DIV = 24
     integer, parameter, public :: OP_AND = 31, OP_OR = 32
     integer, parameter, public :: OP_NOT = 41, OP_NEG = 42, OP_IS_NULL = 43
+    integer, parameter, public :: OP_SUM = 51, OP_MEAN = 52, OP_MIN = 53, OP_MAX = 54, &
+        OP_COUNT = 55, OP_STD = 56, OP_VAR = 57, OP_MEDIAN = 58, OP_FIRST = 59, OP_LAST = 60, &
+        OP_ROW_COUNT = 61
+        !! Aggregates, which must be the last thing in an expression
 
     type :: token_t
         integer :: op = 0
@@ -28,7 +36,56 @@ module expr_mod
 
     type :: expr_t
         type(token_t), allocatable :: tokens(:)
+        character(:), allocatable :: name       !! Only allocated if set by .as.
     end type
+
+    ! Aggregates for use in group_by. These add to the intrinsic functions of the same
+    ! name, which still work as usual
+
+    interface sum
+        module procedure sum_expr
+    end interface
+
+    interface mean
+        module procedure mean_expr
+    end interface
+
+    interface min
+        module procedure min_expr
+    end interface
+
+    interface max
+        module procedure max_expr
+    end interface
+
+    interface count
+        module procedure count_expr
+    end interface
+
+    interface std
+        module procedure std_expr
+    end interface
+
+    interface var
+        module procedure var_expr
+    end interface
+
+    interface median
+        module procedure median_expr
+    end interface
+
+    interface first
+        module procedure first_expr
+    end interface
+
+    interface last
+        module procedure last_expr
+    end interface
+
+    interface operator(.as.)
+        !! Name the result: `mean(col("flow")) .as. "mean_flow"`
+        module procedure name_expr
+    end interface
 
     interface lit
         !! A constant. Only needed where there is no column on either side of an operator
@@ -56,6 +113,101 @@ module expr_mod
         type(expr_t), intent(in) :: a
         type(expr_t) :: e
         e = unary(OP_NOT, is_null(a))
+    end function
+
+    function sum_expr(a) result(e)
+        type(expr_t), intent(in) :: a
+        type(expr_t) :: e
+        e = unary(OP_SUM, a)
+    end function
+
+    function mean_expr(a) result(e)
+        type(expr_t), intent(in) :: a
+        type(expr_t) :: e
+        e = unary(OP_MEAN, a)
+    end function
+
+    function min_expr(a) result(e)
+        type(expr_t), intent(in) :: a
+        type(expr_t) :: e
+        e = unary(OP_MIN, a)
+    end function
+
+    function max_expr(a) result(e)
+        type(expr_t), intent(in) :: a
+        type(expr_t) :: e
+        e = unary(OP_MAX, a)
+    end function
+
+    function count_expr(a) result(e)
+        type(expr_t), intent(in) :: a
+        type(expr_t) :: e
+        e = unary(OP_COUNT, a)
+    end function
+
+    function std_expr(a) result(e)
+        type(expr_t), intent(in) :: a
+        type(expr_t) :: e
+        e = unary(OP_STD, a)
+    end function
+
+    function var_expr(a) result(e)
+        type(expr_t), intent(in) :: a
+        type(expr_t) :: e
+        e = unary(OP_VAR, a)
+    end function
+
+    function median_expr(a) result(e)
+        type(expr_t), intent(in) :: a
+        type(expr_t) :: e
+        e = unary(OP_MEDIAN, a)
+    end function
+
+    function first_expr(a) result(e)
+        type(expr_t), intent(in) :: a
+        type(expr_t) :: e
+        e = unary(OP_FIRST, a)
+    end function
+
+    function last_expr(a) result(e)
+        type(expr_t), intent(in) :: a
+        type(expr_t) :: e
+        e = unary(OP_LAST, a)
+    end function
+
+    function row_count() result(e)
+        !! Number of rows in the group, including nulls
+        type(expr_t) :: e
+        allocate(e%tokens(1))
+        e%tokens(1)%op = OP_ROW_COUNT
+    end function
+
+    function name_expr(a, name) result(e)
+        type(expr_t), intent(in) :: a
+        character(*), intent(in) :: name
+        type(expr_t) :: e
+        e = a
+        e%name = trim(name)
+    end function
+
+    pure function op_name(op) result(name)
+        !! Name of an aggregate, or empty for anything else
+        integer, intent(in) :: op
+        character(:), allocatable :: name
+        select case (op)
+        case (OP_SUM); name = 'sum'
+        case (OP_MEAN); name = 'mean'
+        case (OP_MIN); name = 'min'
+        case (OP_MAX); name = 'max'
+        case (OP_COUNT); name = 'count'
+        case (OP_STD); name = 'std'
+        case (OP_VAR); name = 'var'
+        case (OP_MEDIAN); name = 'median'
+        case (OP_FIRST); name = 'first'
+        case (OP_LAST); name = 'last'
+        case (OP_ROW_COUNT); name = 'row_count'
+        case default; name = ''
+        end select
     end function
 
     function lit_i32(x) result(e)

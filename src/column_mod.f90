@@ -223,15 +223,25 @@ module column_mod
         end if
     end function
 
-    pure function valid_mask(self) result(valid)
-        !! The validity bitmap unpacked to a logical array
+    pure function valid_mask(self, skip, nrows) result(valid)
+        !! The validity bitmap unpacked to a logical array. By default that's for every
+        !! row, otherwise for the nrows rows that come after the first `skip`
         class(column_t), intent(in) :: self
+        integer, intent(in), optional :: skip, nrows
         logical, allocatable :: valid(:)
-        integer :: i
-        allocate(valid(self%nrows))
-        do i = 1, self%nrows
-            valid(i) = self%is_valid(i)
-        end do
+        integer :: i, first, n
+        first = 0
+        n = self%nrows
+        if (present(skip)) first = skip
+        if (present(nrows)) n = nrows
+        allocate(valid(n))
+        if (allocated(self%validity)) then
+            do i = 1, n
+                valid(i) = btest(self%validity((first + i - 1) / 8 + 1), mod(first + i - 1, 8))
+            end do
+        else
+            valid = .true.
+        end if
     end function
 
     ! ---- Selecting rows ----
@@ -241,9 +251,8 @@ module column_mod
         class(column_t), intent(in) :: self
         integer, intent(in) :: rows(:)
         type(column_t) :: out
-        logical, allocatable :: valid(:)
         integer(int64) :: n
-        integer :: i
+        integer :: i, byte
 
         out%name = self%name
         out%dtype = self%dtype
@@ -268,11 +277,17 @@ module column_mod
             end do
         end select
         if (self%null_count > 0) then
-            allocate(valid(size(rows)))
+            ! The values in null rows are already blank, so only the bitmap is needed
+            allocate(out%validity((size(rows) + 7) / 8), source=0_int8)
             do i = 1, size(rows)
-                valid(i) = self%is_valid(rows(i))
+                if (btest(self%validity((rows(i) - 1) / 8 + 1), mod(rows(i) - 1, 8))) then
+                    byte = (i - 1) / 8 + 1
+                    out%validity(byte) = ibset(out%validity(byte), mod(i - 1, 8))
+                else
+                    out%null_count = out%null_count + 1
+                end if
             end do
-            call out%set_valid(valid)
+            if (out%null_count == 0) deallocate(out%validity)
         end if
     end function
 

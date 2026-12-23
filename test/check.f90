@@ -13,13 +13,25 @@ program test
     call test_get_errors()
     call test_filter()
     call test_filter_nulls()
+    call test_filter_large()
     call test_filter_errors()
     call test_dataframe_errors()
     call test_csv_types()
     call test_csv_syntax()
+    call test_csv_field_ends()
     call test_csv_numbers()
+    call test_csv_digits()
+    call test_csv_late_changes()
+    call test_csv_real_columns()
     call test_csv_options()
     call test_csv_errors()
+    call test_sort()
+    call test_sort_large()
+    call test_group_by()
+    call test_group_by_nulls()
+    call test_group_by_large()
+    call test_group_by_errors()
+    call test_view()
     call test_print()
 
     print '(i0,a,i0,a)', npassed, ' passed, ', nfailed, ' failed'
@@ -215,6 +227,48 @@ program test
         call check(same(ids(df%filter(is_null(col('a') .or. col('b')))), [6, 8, 9]), '.or. null')
     end subroutine
 
+    subroutine test_filter_large()
+        !! Conditions are evaluated in blocks of 4096 rows, so check either side of that
+        integer, parameter :: sizes(*) = [0, 1, 4095, 4096, 4097, 8192, 10001]
+        type(DataFrame) :: df
+        integer, allocatable :: id(:), n(:)
+        real(sp), allocatable :: x(:)
+        logical, allocatable :: l(:), valid(:), want(:)
+        character(3), allocatable :: s(:)
+        integer :: i, k, stat
+        character(10) :: label
+
+        do k = 1, size(sizes)
+            write(label, '(i0)') sizes(k)
+            id = [(i, i = 1, sizes(k))]
+            n = mod(id * 7919, 101)
+            x = real(mod(id * 31, 17), sp) / 4
+            l = mod(id, 3) == 0
+            valid = mod(id, 7) /= 0
+            allocate(s(sizes(k)))
+            do i = 1, sizes(k)
+                write(s(i), '(a,i0)') 'k', mod(i, 13)
+            end do
+            df = DataFrame([column_t(id, 'id'), column_t(n, 'n'), column_t(x, 'x', valid=valid), &
+                            column_t(l, 'l'), column_t(s, 's', valid=valid)])
+
+            want = n > 50 .and. valid .and. x * 2 + 1 < 6
+            call check(same(ids(df%filter(col('n') > 50 .and. col('x') * 2 + 1 < 6)), pack(id, want)), &
+                       'filter numbers, n = '//label)
+            want = l .or. (valid .and. s == 'k5')
+            call check(same(ids(df%filter(col('l') .or. col('s') == 'k5')), pack(id, want)), &
+                       'filter strings, n = '//label)
+            want = .not. valid .or. id == sizes(k)
+            call check(same(ids(df%filter(is_null(col('x')) .or. col('id') == sizes(k))), pack(id, want)), &
+                       'filter nulls, n = '//label)
+            df = df%filter(col('n') > 50)
+            call check(df%columns(3)%null_count == count(n > 50 .and. .not. valid), 'filtered nulls, n = '//label)
+            df = df%filter(col('nope') > 1, stat)
+            call check(stat /= 0, 'filter missing column, n = '//label)
+            deallocate(s)
+        end do
+    end subroutine
+
     subroutine test_filter_errors()
         type(DataFrame) :: df, out
         integer :: stat
@@ -292,6 +346,43 @@ program test
         call check(df%columns(1)%name == 'column_1' .and. df%columns(2)%dtype == DT_INT64, 'all quoted')
     end subroutine
 
+    subroutine test_csv_field_ends()
+        !! Fields are searched several characters at a time, so try every length and
+        !! alignment, using characters that differ from a delimiter by only one bit
+        character(*), parameter :: LETTERS = '-.$l<'//char(172)//char(138)//char(141)//char(11)//char(12)//char(9)//char(0)
+        type(DataFrame) :: df
+        character(:), allocatable :: text, s(:)
+        character(20) :: want(0:19, 2)
+        integer :: i, j, k, shift
+        logical :: ok
+
+        ok = .true.
+        do shift = 0, 8
+            text = repeat('h', shift + 1)//',b'//LF
+            want = ''
+            do i = 0, 19
+                do j = 1, 2
+                    do k = 1, merge(i, 19 - i, j == 1)
+                        want(i, j)(k:k) = LETTERS(mod(i + j + k, len(LETTERS))+1:mod(i + j + k, len(LETTERS))+1)
+                    end do
+                end do
+                text = text//want(i, 1)(:i)//','//want(i, 2)(:19-i)//LF
+            end do
+            df = from_csv(text)
+            ok = ok .and. all(df%shape == [20, 2])
+            if (.not. ok) exit
+            do j = 1, 2
+                ok = ok .and. df%columns(j)%null_count == 1
+                block
+                    logical, allocatable :: valid(:)
+                    call df%columns(j)%get(s, valid)
+                end block
+                ok = ok .and. all(s == want(:, j))
+            end do
+        end do
+        call check(ok, 'csv field ends')
+    end subroutine
+
     subroutine test_csv_numbers()
         type(DataFrame) :: df
         real(dp), allocatable :: x(:)
@@ -310,6 +401,100 @@ program test
         call check(df%columns(1)%dtype == DT_REAL64, 'integer overflow becomes real')
         df = from_csv('a,b,c,d,e,f'//LF//'1/2,1-5,1 2,-,2024-01-01,1e'//LF)
         call check(all(df%columns%dtype == DT_STRING), 'not numbers')
+    end subroutine
+
+    subroutine test_csv_late_changes()
+        !! Columns that look like one type until the last row, over several chunks
+        integer, parameter :: n = 20000
+        type(DataFrame) :: df
+        character(:), allocatable :: text, s(:)
+        character(40) :: row
+        real(dp), allocatable :: x(:)
+        integer, allocatable :: i(:)
+        logical, allocatable :: valid(:), l(:)
+        integer :: k, pos
+
+        allocate(character(len=40*n) :: text)
+        text(1:12) = 'a,b,c,d,e,f'//LF
+        pos = 12
+        do k = 1, n - 1
+            ! Integer, integer with a leading zero, -0, null, logical, integer
+            write(row, '(i0,a,i5.5,a,i0,a)') k, ',', k, ',-0,,true,', k, LF
+            text(pos+1:pos+len_trim(row)) = trim(row)
+            pos = pos + len_trim(row)
+        end do
+        df = from_csv(text(:pos)//'1.5,oops,2.5,false,no,7'//LF)
+        call check(all(df%shape == [n, 6]), 'late change shape')
+        call check(df%columns(1)%dtype == DT_REAL64, 'late real')
+        call df%get('a', x)
+        call check(x(1) == 1 .and. x(n-1) == n - 1 .and. x(n) == 1.5_dp, 'late real values')
+        call df%get('b', s)
+        call check(s(1) == '00001' .and. s(n-1) == '19999' .and. s(n) == 'oops', 'late string keeps leading zeros')
+        call df%get('c', x)
+        call check(sign(1.0_dp, x(1)) < 0 .and. x(n) == 2.5_dp, 'late real keeps minus zero')
+        call df%get('d', l, valid)
+        call check(count(valid) == 1 .and. valid(n) .and. .not. l(n), 'late logical')
+        call df%get('e', s)
+        call check(s(1) == 'true' .and. s(n) == 'no', 'late string from logical')
+        call df%get('f', i)
+        call check(all(i(:n-1) == [(k, k = 1, n-1)]) .and. i(n) == 7, 'other columns unaffected')
+        df = from_csv(text(:pos)//LF//'"1'//LF//'2",,,,,'//LF)
+        call df%get('b', i, valid)
+        call check(df%nrows == n .and. size(i) == n .and. count(valid) == n - 1, 'blank lines and quoted newlines')
+        call write_csv(LF//LF//'"1"'//LF//LF//'2'//LF)
+        df = read_csv(CSV_FILE, has_header=.false.)
+        call delete_csv()
+        call check(df%nrows == 3 .and. df%columns(1)%null_count == 1, 'blank lines before a file with one column')
+    end subroutine
+
+    subroutine test_csv_real_columns()
+        type(DataFrame) :: df
+        character(200) :: msg
+        integer :: stat
+        real(dp), allocatable :: x(:)
+
+        call write_csv('i,x,n'//LF//'1,2,'//LF//'3,NA,'//LF)
+        df = read_csv(CSV_FILE, real_columns=['x', 'n'])
+        call check(df%columns(1)%dtype == DT_INT64 .and. df%columns(2)%dtype == DT_REAL64, 'real_columns types')
+        call check(df%columns(3)%dtype == DT_REAL64 .and. df%columns(3)%null_count == 2, 'real_columns all null')
+        call df%get('x', x)
+        call check(x(1) == 2 .and. ieee_is_nan(x(2)), 'real_columns values')
+        df = read_csv(CSV_FILE, real_columns=['nope'], stat=stat, errmsg=msg)
+        call check(stat /= 0 .and. index(msg, 'nope') > 0, 'real_columns missing column')
+        df = read_csv(CSV_FILE, real_columns=['x'], string_columns=['x'], stat=stat, errmsg=msg)
+        call check(stat /= 0 .and. index(msg, 'both') > 0, 'column in both lists')
+        call write_csv('i,x'//LF//'1,2'//LF//'3,oops'//LF)
+        df = read_csv(CSV_FILE, real_columns=['x'], stat=stat, errmsg=msg)
+        call check(stat /= 0 .and. index(msg, 'row 3, column "x": "oops"') > 0, 'real_columns bad value')
+        call write_csv('i,x'//LF)
+        df = read_csv(CSV_FILE, real_columns=['x'])
+        call check(df%nrows == 0 .and. df%columns(2)%dtype == DT_REAL64, 'real_columns with no rows')
+        call delete_csv()
+    end subroutine
+
+    subroutine test_csv_digits()
+        !! Reals should be the closest real64 to the text, as Fortran's own read gives
+        character(30) :: numbers(16) = [character(30) :: '0.30000000000000004', &
+            '-2.0409191213851825', '0.06390986785994632', '9007199254740993.0', '9007199254740993.00000001', &
+            '123456789012345678e9', '1.23456789012345678e-9', '5.6843418860808015e-14', '1.7976931348623157e308', &
+            '4.9406564584124654e-324', '0.1000000000000000055511151231', '999999999999999999.', '8.5e27', &
+            '9007199254740992.99999999999999', '100000000000000016777215.', '1125899906842624.125']
+        type(DataFrame) :: df
+        character(:), allocatable :: text
+        real(dp), allocatable :: x(:)
+        real(dp) :: want
+        integer :: i
+
+        text = 'x'//LF
+        do i = 1, size(numbers)
+            text = text//trim(numbers(i))//LF
+        end do
+        df = from_csv(text)
+        call df%get('x', x)
+        do i = 1, size(numbers)
+            read(numbers(i), *) want
+            call check(x(i) == want, 'csv digits '//trim(numbers(i)))
+        end do
     end subroutine
 
     subroutine test_csv_options()
@@ -351,6 +536,227 @@ program test
         call delete_csv()
         call check(stat /= 0, what)
         if (stat /= 0) call check(index(msg, expected) > 0, what//' message: '//trim(msg))
+    end subroutine
+
+    subroutine test_sort()
+        type(DataFrame) :: df
+        real(dp) :: nan
+        integer :: stat, i
+
+        df = example()
+        call check(same(ids(df%sort('river')), [3, 1, 2, 4]), 'sort strings')
+        call check(same(ids(df%sort('id', descending=.true.)), [4, 3, 2, 1]), 'sort descending')
+        call check(same(ids(df%sort('flow')), [1, 2, 4, 3]), 'nulls last')
+        call check(same(ids(df%sort('flow', descending=.true.)), [4, 2, 1, 3]), 'nulls last, descending')
+        call check(same(ids(df%sort('tidal')), [2, 1, 3, 4]), 'sort logicals')
+        call check(same(ids(df%sort('river,id')), [3, 1, 2, 4]), 'sort by a comma-separated list')
+        call check(same(ids(df%sort(['river', 'id   '], descending=[.false., .true.])), [3, 1, 4, 2]), &
+                   'mixed directions')
+        call check(same(ids(df%sort('river', descending=.true.)), [2, 4, 1, 3]), 'descending is stable')
+
+        nan = 0
+        nan = nan / nan
+        df = DataFrame([column_t([(i, i=1,7)], 'id'), &
+                        column_t([nan, 1.0_dp, -huge(1.0_dp), -0.0_dp, 0.0_dp, -1e-300_dp, huge(1.0_dp)], 'x'), &
+                        column_t([huge(1_int64), -huge(1_int64)-1, 0_int64, -1_int64, 1_int64, 2_int64, 3_int64], 'k')])
+        call check(same(ids(df%sort('x')), [3, 6, 4, 5, 2, 7, 1]), 'sort reals, with NaN and -0')
+        call check(same(ids(df%sort('k')), [2, 4, 3, 5, 6, 7, 1]), 'sort extreme integers')
+
+        df = DataFrame([column_t([(i, i=1,6)], 'id'), column_t( &
+            ['abcdefghZ', 'abcdefgh ', 'abcdefghA', 'abc      ', '         ', char(200)//'        '], 's')])
+        call check(same(ids(df%sort('s')), [5, 4, 2, 3, 1, 6]), 'strings with a long common prefix')
+
+        df = df%filter(col('id') > 100)
+        df = df%sort('id')
+        call check(df%nrows == 0, 'sort an empty dataframe')
+        df = example()
+        df = df%sort('nope', stat=stat);                             call check(stat /= 0, 'sort by missing column')
+        df = example()
+        df = df%sort(['id'], descending=[.true., .true.], stat=stat); call check(stat /= 0, 'wrong size descending')
+    end subroutine
+
+    subroutine test_sort_large()
+        !! Random data with repeats, checking order and stability
+        integer, parameter :: n = 20000
+        type(DataFrame) :: df
+        real(dp) :: u(n)
+        integer, allocatable :: k(:), id(:)
+        real(dp), allocatable :: x(:)
+        character(:), allocatable :: s(:)
+        character(12) :: text(n)
+        logical :: ok
+        integer :: i
+
+        call random_number(u)
+        do i = 1, n
+            write(text(i), '(a,i0)') repeat('q', 1 + mod(i, 7)), int(u(i)*1000)
+        end do
+        df = DataFrame([column_t([(i, i=1,n)], 'id'), column_t(int(u*500) - 250, 'k'), &
+                        column_t(sin(1e4_dp*u), 'x'), column_t(text, 's')])
+        df = df%sort('k,x')
+        call df%get('k', k); call df%get('x', x)
+        ok = all(k(2:) > k(:n-1) .or. (k(2:) == k(:n-1) .and. x(2:) >= x(:n-1)))
+        call check(ok, 'sort 20000 rows by two keys')
+        df = df%sort('id')
+        call check(same(ids(df), [(i, i=1,n)]), 'sort back again')
+        df = df%sort('s')
+        call df%get('s', s); call df%get('id', id)
+        call check(all(s(2:) > s(:n-1) .or. (s(2:) == s(:n-1) .and. id(2:) > id(:n-1))), 'sort 20000 strings')
+        call check(all(s == text(id)), 'columns stay together')
+    end subroutine
+
+    subroutine test_group_by()
+        type(DataFrame) :: df, g
+        integer(int64), allocatable :: n(:)
+        integer, allocatable :: i4(:)
+        real(dp), allocatable :: x(:)
+        character(:), allocatable :: s(:)
+
+        df = DataFrame([column_t(['b', 'a', 'b', 'a', 'b'], 'key'), column_t([1, 2, 3, 4, 6], 'i'), &
+                        column_t([1.0_dp, 5.0_dp, 2.0_dp, 9.0_dp, 6.0_dp], 'x'), &
+                        column_t(['p', 'q', 'o', 'z', 'r'], 's'), &
+                        column_t([.true., .true., .false., .true., .true.], 'l')])
+        g = df%group_by('key', [sum(col('i')), mean(col('x')), min(col('i')), max(col('s')), &
+                                count(col('x')), std(col('x')), var(col('x')), median(col('x')), &
+                                first(col('i')), last(col('s')), row_count(), &
+                                mean(col('l')), min(col('x')), max(col('l'))])
+        call check(all(g%shape == [2, 15]), 'group_by shape')
+        call g%get('key', s);       call check(s(1) == 'b' .and. s(2) == 'a', 'groups in order of appearance')
+        call g%get('i_sum', n);     call check(all(n == [10, 6]), 'sum')
+        call g%get('x_mean', x);    call check(all(x == [3.0_dp, 7.0_dp]), 'mean')
+        call g%get('i_min', i4);    call check(all(i4 == [1, 2]), 'min')
+        call check(g%columns(4)%dtype == DT_INT32, 'min keeps the type')
+        call g%get('s_max', s);     call check(s(1) == 'r' .and. s(2) == 'z', 'max of strings')
+        call g%get('x_count', n);   call check(all(n == [3, 2]), 'count')
+        call g%get('x_var', x);     call check(all(abs(x - [7, 8]) < 1e-12_dp), 'var')
+        call g%get('x_std', x);     call check(all(abs(x**2 - [7, 8]) < 1e-12_dp), 'std')
+        call g%get('x_median', x);  call check(all(x == [2.0_dp, 7.0_dp]), 'median, odd and even')
+        call g%get('i_first', i4);  call check(all(i4 == [1, 2]), 'first')
+        call g%get('s_last', s);    call check(s(1) == 'r' .and. s(2) == 'z', 'last')
+        call g%get('row_count', n); call check(all(n == [3, 2]), 'row_count')
+        call g%get('l_mean', x);    call check(abs(x(1) - 2/3.0_dp) < 1e-12_dp .and. x(2) == 1, 'mean of logicals')
+        call g%get('x_min', x);     call check(all(x == [1.0_dp, 5.0_dp]), 'min of reals')
+
+        g = df%group_by('key', [sum(col('i') * col('x')) .as. 'load', max(-col('i')) .as. 'm'])
+        call g%get('load', x); call check(all(x == [43.0_dp, 46.0_dp]), 'aggregate an expression')
+        call g%get('m', n);    call check(all(n == [-1, -2]), 'max of an expression')
+        g = df%group_by('key,l', [row_count()])
+        call g%get('row_count', n); call check(all(n == [2, 2, 1]), 'group by two keys')
+        g = df%group_by(['key', 'l  '], [row_count() .as. 'n'])
+        call g%get('n', n); call check(all(n == [2, 2, 1]), 'group by an array of keys')
+        df = df%filter(col('i') > 100)
+        g = df%group_by('key', [mean(col('x'))])
+        call check(all(g%shape == [0, 2]), 'group an empty dataframe')
+
+        ! The intrinsics must still work alongside ours
+        call check(sum([1, 2, 3]) == 6 .and. max(1, 2) == 2 .and. min(1.0, 2.0, 3.0) == 1.0 &
+                   .and. count([.true., .false.]) == 1, 'intrinsic sum, max, min and count')
+    end subroutine
+
+    subroutine test_group_by_nulls()
+        type(DataFrame) :: df, g
+        real(dp) :: nan
+        real(dp), allocatable :: x(:)
+        integer(int64), allocatable :: n(:)
+        logical, allocatable :: valid(:)
+        character(:), allocatable :: s(:)
+        logical, parameter :: T = .true., F = .false.
+
+        ! Key 1 has 10 and a null, key null has 20 and 30, and key 2 has only a null
+        df = DataFrame([column_t([1, 0, 1, 0, 2], 'k', valid=[T, F, T, F, T]), &
+                        column_t([10.0_dp, 20.0_dp, 0.0_dp, 30.0_dp, 0.0_dp], 'x', valid=[T, T, F, T, F]), &
+                        column_t(['a', 'c', ' ', 'b', ' '], 's', valid=[T, T, F, T, F])])
+        g = df%group_by('k', [mean(col('x')), sum(col('x')), count(col('x')), row_count(), min(col('s')), &
+                              std(col('x')), median(col('x')), last(col('x')), min(col('x'))])
+        call check(g%nrows == 3 .and. .not. g%columns(1)%is_valid(2), 'null is a group')
+        call g%get('x_mean', x, valid=valid)
+        call check(all(x(1:2) == [10, 25]) .and. all(valid .eqv. [T, T, F]), 'mean with nulls')
+        call g%get('x_sum', x);     call check(all(x == [10, 50, 0]), 'sum with nulls')
+        call g%get('x_count', n);   call check(all(n == [1, 2, 0]), 'count with nulls')
+        call g%get('row_count', n); call check(all(n == [2, 2, 1]), 'row_count with nulls')
+        call g%get('s_min', s, valid=valid)
+        call check(s(1) == 'a' .and. s(2) == 'b' .and. all(valid .eqv. [T, T, F]), 'min of strings with nulls')
+        call check(all(g%columns(6)%offsets == [0, 1, 2, 2]), 'null strings are empty')
+        call g%get('x_std', x, valid=valid);    call check(all(valid .eqv. [F, T, F]), 'std needs two values')
+        call g%get('x_median', x, valid=valid)
+        call check(all(x(1:2) == [10, 25]) .and. .not. valid(3), 'median with nulls')
+        call g%get('x_last', x, valid=valid);   call check(all(valid .eqv. [F, T, F]), 'last keeps nulls')
+        call g%get('x_min', x, valid=valid)
+        call check(all(x(1:2) == [10, 20]) .and. .not. valid(3), 'min with nulls')
+
+        nan = 0
+        nan = nan / nan
+        df = DataFrame([column_t([nan, 0.0_dp, nan, -0.0_dp], 'k'), column_t([nan, 1.0_dp, 2.0_dp, nan], 'x')])
+        g = df%group_by('k', [min(col('x')), median(col('x')), max(col('x'))])
+        call check(g%nrows == 2, 'NaNs are one group, as are 0 and -0')
+        call g%get('x_min', x);    call check(all(x == [2, 1]), 'min ignores NaN')
+        call g%get('x_max', x);    call check(all(x == [2, 1]), 'max ignores NaN')
+        call g%get('x_median', x); call check(all(ieee_is_nan(x)), 'median with NaN')
+    end subroutine
+
+    subroutine test_group_by_large()
+        !! Enough groups for the hash tables to grow
+        integer, parameter :: n = 30000, ng = 10000
+        type(DataFrame) :: df, g
+        character(12) :: text(n)
+        integer(int64) :: k(n)
+        integer(int64), allocatable :: total(:), key(:)
+        integer :: i
+        do i = 1, n
+            k(i) = (mod(i - 1, ng) - ng/2) * 1234567890123_int64
+            write(text(i), '(a,i0)') 'site', mod(i - 1, ng)
+        end do
+        df = DataFrame([column_t(k, 'k'), column_t(text, 's'), column_t([(i, i=1,n)], 'i')])
+        g = df%group_by('k', [sum(col('i'))])
+        call g%get('i_sum', total); call g%get('k', key)
+        call check(g%nrows == ng, 'number of integer groups')
+        if (g%nrows == ng) call check(all(total == [(3_int64*i + 3*ng, i=1,ng)]) .and. all(key == k(:ng)), 'integer groups')
+        g = df%group_by('s', [sum(col('i'))])
+        call g%get('i_sum', total)
+        call check(g%nrows == ng, 'number of string groups')
+        if (g%nrows == ng) call check(all(total == [(3_int64*i + 3*ng, i=1,ng)]), 'string groups')
+        g = df%group_by('s,k', [sum(col('i'))])
+        call check(g%nrows == ng, 'groups of both')
+    end subroutine
+
+    subroutine test_group_by_errors()
+        type(DataFrame) :: df, g
+        integer :: stat
+        character(200) :: msg
+        df = example()
+        g = df%group_by('nope', [row_count()], stat, msg);       call check(stat /= 0, 'missing key')
+        g = df%group_by('id', [mean(col('nope'))], stat, msg);   call check(stat /= 0, 'aggregate missing column')
+        g = df%group_by('id', [mean(col('river'))], stat, msg);  call check(stat /= 0, 'mean of strings')
+        g = df%group_by('id', [col('flow')], stat, msg);         call check(stat /= 0, 'not an aggregate')
+        g = df%group_by('id', [mean(sum(col('flow')))], stat, msg); call check(stat /= 0, 'nested aggregates')
+        g = df%group_by('id', [mean(col('flow')), mean(col('flow'))], stat, msg)
+        call check(stat /= 0 .and. index(msg, 'flow_mean') > 0, 'duplicate result names')
+        g = df%filter(mean(col('flow')) > 1, stat, msg);         call check(stat /= 0, 'aggregate in filter')
+    end subroutine
+
+    subroutine test_view()
+        type(DataFrame), target :: df
+        real(dp), pointer :: x(:)
+        integer, pointer :: i(:)
+        integer(int64), pointer :: i8(:)
+        logical, pointer :: l(:)
+        logical, allocatable :: valid(:)
+        real(dp), allocatable :: copy(:)
+        integer :: stat
+
+        df = example()
+        call df%view('id', i)
+        call check(same(i, [1, 2, 3, 4]), 'view integers')
+        call check(associated(i, df%columns(1)%i32), 'view does not copy')
+        call df%view('flow', x, valid=valid)
+        call check(.not. valid(3) .and. count(valid) == 3, 'view with nulls')
+        x = x * 2
+        call df%get('flow', copy)
+        call check(copy(4) == 7.0_dp .and. ieee_is_nan(copy(3)), 'write through a view')
+        call df%view('tidal', l);             call check(count(l) == 3, 'view logicals')
+        call df%view('flow', x, stat=stat);   call check(stat /= 0 .and. .not. associated(x), 'view nulls without valid')
+        call df%view('id', i8, stat=stat);    call check(stat /= 0 .and. .not. associated(i8), 'view as wrong type')
+        call df%view('nope', i, stat=stat);   call check(stat /= 0, 'view missing column')
     end subroutine
 
     subroutine test_print()

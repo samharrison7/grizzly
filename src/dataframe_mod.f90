@@ -2,14 +2,16 @@ module dataframe_mod
     !! A dataframe: an ordered set of named columns, all with the same number of rows.
     !! A dataframe owns its columns, so assigning one to another copies the data.
     use, intrinsic :: iso_fortran_env, only: int32, int64, real32, real64
-    use column_mod, only: column_t
-    use expr_mod, only: expr_t
-    use eval_mod, only: eval_mask
+    use column_mod
+    use expr_mod, only: expr_t, op_name, OP_COL, OP_ROW_COUNT, OP_SUM
+    use eval_mod, only: eval_mask, eval_column
+    use order_mod, only: sort_rows, group_rows
+    use aggregate_mod, only: aggregate
     use errors_mod, only: raise, clear_error
     implicit none
     private
 
-    public :: DataFrame
+    public :: DataFrame, move_columns
 
     integer, parameter :: MAX_PRINT_ROWS = 20
         !! Longer dataframes are cut short when printed
@@ -24,6 +26,22 @@ module dataframe_mod
         generic :: filter => filter_expr, filter_mask
             !! `df%filter(col("x") > 1)` or `df%filter(mask)` give a new dataframe with only
             !! the rows where the condition is true. Rows where it is null are dropped
+        procedure, private :: sort_one, sort_many
+        generic :: sort => sort_one, sort_many
+            !! `df%sort("site,date")` or `df%sort(["site", "date"], descending=[.true., .false.])`
+            !! give a sorted copy. Equal rows stay in order. Nulls are always last
+        procedure, private :: group_by_one, group_by_many
+        generic :: group_by => group_by_one, group_by_many
+            !! `df%group_by("site", [mean(col("flow")), row_count()])` gives one row for each
+            !! distinct key, in the order that they first appear. Null is a key like any other.
+            !! Results are called e.g. flow_mean, unless named with .as.
+        procedure, private :: view_i32, view_i64, view_r32, view_r64, view_bool
+        generic :: view => view_i32, view_i64, view_r32, view_r64, view_bool
+            !! `call df%view(name, p, valid, stat, errmsg)` points p at the data in a column,
+            !! without copying it, so assigning to p changes the dataframe. The dataframe
+            !! must be a `target`, and p is only usable until it is next assigned to. The
+            !! types must match exactly. It is an error not to ask for `valid` if there are
+            !! nulls, which are zero or false in p
         procedure, private :: get_i32, get_i64, get_r32, get_r64, get_bool, get_string
         generic :: get => get_i32, get_i64, get_r32, get_r64, get_bool, get_string
             !! `call df%get(name, x, valid, stat, errmsg)` copies a column to the allocatable
@@ -46,6 +64,22 @@ module dataframe_mod
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
         type(DataFrame) :: self
+        type(column_t), allocatable :: copy(:)
+        integer :: j
+
+        allocate(copy(size(columns)))
+        do j = 1, size(columns)
+            copy(j) = columns(j)
+        end do
+        call move_columns(copy, self, stat, errmsg)
+    end function
+
+    subroutine move_columns(columns, self, stat, errmsg)
+        !! As DataFrame(columns), but takes the columns rather than copying them
+        type(column_t), allocatable, intent(inout) :: columns(:)
+        type(DataFrame), intent(inout) :: self
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
         integer :: i, j
 
         call clear_error(stat)
@@ -70,12 +104,9 @@ module dataframe_mod
                 end if
             end do
         end do
-        allocate(self%columns(size(columns)))
-        do j = 1, size(columns)
-            self%columns(j) = columns(j)
-        end do
+        call move_alloc(columns, self%columns)
         call set_shape(self)
-    end function
+    end subroutine
 
     subroutine set_shape(self)
         type(DataFrame), intent(inout) :: self
@@ -134,20 +165,303 @@ module dataframe_mod
         logical, intent(in) :: mask(:)
         type(DataFrame), intent(inout) :: out
         integer, allocatable :: rows(:)
-        integer :: i, j, n
+        integer :: i, n
 
-        allocate(rows(count(mask)))
-        n = 0
+        ! Write every row number but only move on if it's wanted. This avoids a branch that
+        ! the CPU can't predict, and is why there's one spare element
+        allocate(rows(count(mask) + 1))
+        n = 1
         do i = 1, size(mask)
-            if (.not. mask(i)) cycle
-            n = n + 1
             rows(n) = i
+            n = n + merge(1, 0, mask(i))
         end do
+        call take(self, rows(:n-1), out)
+    end subroutine
+
+    subroutine take(self, rows, out)
+        !! Dataframe of the given rows, in the given order
+        class(DataFrame), intent(in) :: self
+        integer, intent(in) :: rows(:)
+        type(DataFrame), intent(inout) :: out
+        integer :: j
+
         allocate(out%columns(self%ncols))
         do j = 1, self%ncols
             out%columns(j) = self%columns(j)%take(rows)
         end do
         call set_shape(out)
+    end subroutine
+
+    function sort_one(self, name, descending, stat, errmsg) result(out)
+        class(DataFrame), intent(in) :: self
+        character(*), intent(in) :: name
+        logical, intent(in), optional :: descending
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        type(DataFrame) :: out
+        integer, allocatable :: keys(:)
+        logical, allocatable :: down(:)
+
+        call find_list(self, name, keys, stat, errmsg)
+        if (.not. allocated(keys)) return
+        allocate(down(size(keys)), source=.false.)
+        if (present(descending)) down = descending
+        call take(self, sort_rows(self%columns, keys, down), out)
+    end function
+
+    function sort_many(self, names, descending, stat, errmsg) result(out)
+        class(DataFrame), intent(in) :: self
+        character(*), intent(in) :: names(:)
+        logical, intent(in), optional :: descending(:)
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        type(DataFrame) :: out
+        integer, allocatable :: keys(:)
+        logical, allocatable :: down(:)
+
+        call find_all(self, names, keys, stat, errmsg)
+        if (.not. allocated(keys)) return
+        allocate(down(size(keys)), source=.false.)
+        if (present(descending)) then
+            if (size(descending) /= size(keys)) then
+                call raise('descending must have one element per column to sort by', stat, errmsg)
+                return
+            end if
+            down = descending
+        end if
+        call take(self, sort_rows(self%columns, keys, down), out)
+    end function
+
+    function group_by_one(self, name, aggregates, stat, errmsg) result(out)
+        class(DataFrame), intent(in) :: self
+        character(*), intent(in) :: name
+        type(expr_t), intent(in) :: aggregates(:)
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        type(DataFrame) :: out
+        integer, allocatable :: keys(:)
+        call find_list(self, name, keys, stat, errmsg)
+        if (allocated(keys)) call group_and_aggregate(self, keys, aggregates, out, stat, errmsg)
+    end function
+
+    function group_by_many(self, names, aggregates, stat, errmsg) result(out)
+        class(DataFrame), intent(in) :: self
+        character(*), intent(in) :: names(:)
+        type(expr_t), intent(in) :: aggregates(:)
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        type(DataFrame) :: out
+        integer, allocatable :: keys(:)
+        call find_all(self, names, keys, stat, errmsg)
+        if (allocated(keys)) call group_and_aggregate(self, keys, aggregates, out, stat, errmsg)
+    end function
+
+    subroutine group_and_aggregate(self, keys, aggregates, out, stat, errmsg)
+        class(DataFrame), intent(in) :: self
+        integer, intent(in) :: keys(:)
+        type(expr_t), intent(in) :: aggregates(:)
+        type(DataFrame), intent(inout) :: out
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        type(column_t), allocatable :: columns(:)
+        type(column_t) :: tmp
+        integer, allocatable :: group(:), first(:)
+        integer(int64), allocatable :: n(:)
+        character(:), allocatable :: err, name
+        integer :: i, j, k, nt, op
+
+        call group_rows(self%columns, keys, group, first)
+        allocate(columns(size(keys) + size(aggregates)))
+        do k = 1, size(keys)
+            columns(k) = self%columns(keys(k))%take(first)
+        end do
+
+        err = ''
+        do k = 1, size(aggregates)
+            op = 0
+            if (allocated(aggregates(k)%tokens)) then
+                nt = size(aggregates(k)%tokens)
+                op = aggregates(k)%tokens(nt)%op
+            end if
+            if (op < OP_SUM) then
+                call raise('group_by needs aggregates, such as mean(col("x"))', stat, errmsg)
+                return
+            end if
+
+            j = 0
+            name = op_name(op)
+            if (nt == 2 .and. aggregates(k)%tokens(1)%op == OP_COL) then
+                j = find(self, aggregates(k)%tokens(1)%s, stat, errmsg)
+                if (j == 0) return
+                name = self%columns(j)%name//'_'//name
+            end if
+            if (allocated(aggregates(k)%name)) name = aggregates(k)%name
+
+            associate (out_column => columns(size(keys) + k))
+                if (op == OP_ROW_COUNT) then
+                    if (allocated(n)) deallocate(n)
+                    allocate(n(size(first)), source=0_int64)
+                    do i = 1, size(group)
+                        n(group(i)) = n(group(i)) + 1
+                    end do
+                    out_column = column_t(n, name)
+                else if (j > 0) then
+                    call aggregate(op, self%columns(j), group, first, name, out_column, err)
+                else
+                    call eval_column(self%columns, self%nrows, aggregates(k)%tokens(:nt-1), tmp, err)
+                    if (len(err) == 0) call aggregate(op, tmp, group, first, name, out_column, err)
+                end if
+            end associate
+            if (len(err) > 0) then
+                call raise(err, stat, errmsg)
+                return
+            end if
+        end do
+        call move_columns(columns, out, stat, errmsg)
+    end subroutine
+
+    subroutine find_list(self, name, found, stat, errmsg)
+        !! Positions of the columns in a comma-separated list. If a column has exactly this
+        !! name, commas and all, it is used instead
+        class(DataFrame), intent(in) :: self
+        character(*), intent(in) :: name
+        integer, allocatable, intent(out) :: found(:)
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        character(len(name)), allocatable :: names(:)
+        integer :: i, k, first
+
+        if (self%column_index(name) > 0) then
+            call find_all(self, [name], found, stat, errmsg)
+            return
+        end if
+        k = 1
+        do i = 1, len(name)
+            if (name(i:i) == ',') k = k + 1
+        end do
+        allocate(names(k))
+        first = 1
+        k = 0
+        do i = 1, len(name) + 1
+            if (i <= len(name)) then
+                if (name(i:i) /= ',') cycle
+            end if
+            k = k + 1
+            names(k) = adjustl(name(first:i-1))
+            first = i + 1
+        end do
+        call find_all(self, names, found, stat, errmsg)
+    end subroutine
+
+    subroutine find_all(self, names, found, stat, errmsg)
+        !! Positions of the named columns. Not allocated if there was an error
+        class(DataFrame), intent(in) :: self
+        character(*), intent(in) :: names(:)
+        integer, allocatable, intent(out) :: found(:)
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        integer, allocatable :: tmp(:)
+        integer :: k
+
+        call clear_error(stat)
+        if (size(names) == 0) then
+            call raise('no column names were given', stat, errmsg)
+            return
+        end if
+        allocate(tmp(size(names)))
+        do k = 1, size(names)
+            tmp(k) = find(self, names(k), stat, errmsg)
+            if (tmp(k) == 0) return
+        end do
+        call move_alloc(tmp, found)
+    end subroutine
+
+    integer function find_view(self, name, dtype, valid, stat, errmsg) result(j)
+        !! Position of a column that can be viewed as dtype, or 0
+        class(DataFrame), intent(in) :: self
+        character(*), intent(in) :: name
+        integer, intent(in) :: dtype
+        logical, allocatable, intent(out), optional :: valid(:)
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+
+        j = find(self, name, stat, errmsg)
+        if (j == 0) return
+        if (self%columns(j)%dtype /= dtype) then
+            call raise('column "'//trim(name)//'" is '//dtype_name(self%columns(j)%dtype)// &
+                       ', so cannot be viewed as '//dtype_name(dtype), stat, errmsg)
+            j = 0
+        else if (present(valid)) then
+            valid = self%columns(j)%valid_mask()
+        else if (self%columns(j)%null_count > 0) then
+            call raise('column "'//trim(name)//'" contains nulls: pass valid= to view it', stat, errmsg)
+            j = 0
+        end if
+    end function
+
+    subroutine view_i32(self, name, p, valid, stat, errmsg)
+        class(DataFrame), intent(in), target :: self
+        character(*), intent(in) :: name
+        integer(int32), pointer, intent(out) :: p(:)
+        logical, allocatable, intent(out), optional :: valid(:)
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        integer :: j
+        p => null()
+        j = find_view(self, name, DT_INT32, valid, stat, errmsg)
+        if (j > 0) p => self%columns(j)%i32
+    end subroutine
+
+    subroutine view_i64(self, name, p, valid, stat, errmsg)
+        class(DataFrame), intent(in), target :: self
+        character(*), intent(in) :: name
+        integer(int64), pointer, intent(out) :: p(:)
+        logical, allocatable, intent(out), optional :: valid(:)
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        integer :: j
+        p => null()
+        j = find_view(self, name, DT_INT64, valid, stat, errmsg)
+        if (j > 0) p => self%columns(j)%i64
+    end subroutine
+
+    subroutine view_r32(self, name, p, valid, stat, errmsg)
+        class(DataFrame), intent(in), target :: self
+        character(*), intent(in) :: name
+        real(real32), pointer, intent(out) :: p(:)
+        logical, allocatable, intent(out), optional :: valid(:)
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        integer :: j
+        p => null()
+        j = find_view(self, name, DT_REAL32, valid, stat, errmsg)
+        if (j > 0) p => self%columns(j)%r32
+    end subroutine
+
+    subroutine view_r64(self, name, p, valid, stat, errmsg)
+        class(DataFrame), intent(in), target :: self
+        character(*), intent(in) :: name
+        real(real64), pointer, intent(out) :: p(:)
+        logical, allocatable, intent(out), optional :: valid(:)
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        integer :: j
+        p => null()
+        j = find_view(self, name, DT_REAL64, valid, stat, errmsg)
+        if (j > 0) p => self%columns(j)%r64
+    end subroutine
+
+    subroutine view_bool(self, name, p, valid, stat, errmsg)
+        class(DataFrame), intent(in), target :: self
+        character(*), intent(in) :: name
+        logical, pointer, intent(out) :: p(:)
+        logical, allocatable, intent(out), optional :: valid(:)
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        integer :: j
+        p => null()
+        j = find_view(self, name, DT_LOGICAL, valid, stat, errmsg)
+        if (j > 0) p => self%columns(j)%bool
     end subroutine
 
     integer function find(self, name, stat, errmsg)

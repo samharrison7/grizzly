@@ -4,6 +4,9 @@ module eval_mod
     !! Integers are calculated as int64 and reals as real64. Nulls propagate through
     !! arithmetic and comparisons. `.and.` and `.or.` use three-valued logic, so
     !! `null .and. false` is false and `null .or. true` is true.
+    !!
+    !! Conditions are evaluated in blocks of rows, so that intermediate results stay in the
+    !! CPU cache rather than each being an array as long as the dataframe.
     use, intrinsic :: iso_fortran_env, only: int64, real64
     use column_mod
     use expr_mod
@@ -11,10 +14,12 @@ module eval_mod
     implicit none
     private
 
-    public :: eval_mask
+    public :: eval_mask, eval_column
+
+    integer, parameter :: BLOCK = 4096      !! Rows to evaluate at a time
 
     type :: slot_t
-        !! An intermediate result. dtype is one of DT_INT64, DT_REAL64, DT_LOGICAL or
+        !! An intermediate result, for one block of rows. dtype is one of DT_INT64, DT_REAL64, DT_LOGICAL or
         !! DT_STRING. Strings are never copied: `icol` is the column holding them, or 0
         !! if this is the literal `s`
         integer :: dtype = DT_NONE
@@ -36,54 +41,110 @@ module eval_mod
         logical, allocatable, intent(out) :: mask(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(slot_t), allocatable :: stack(:)
+        type(slot_t) :: slot
         character(:), allocatable :: err
-        integer :: k, top
+        logical, allocatable :: result(:)
+        integer :: done, n
 
         call clear_error(stat)
         if (.not. allocated(e%tokens)) then
             call raise('the expression is empty', stat, errmsg)
             return
         end if
-
-        allocate(stack(size(e%tokens)))
         err = ''
-        top = 0
-        do k = 1, size(e%tokens)
-            select case (e%tokens(k)%op)
-            case (OP_COL, OP_LIT_INT, OP_LIT_REAL, OP_LIT_LOGICAL, OP_LIT_STRING)
-                top = top + 1
-                call push(columns, nrows, e%tokens(k), stack(top), err)
-            case (OP_NOT, OP_NEG, OP_IS_NULL)
-                call apply_unary(e%tokens(k)%op, nrows, stack(top), err)
-            case default
-                top = top - 1
-                call apply_binary(columns, nrows, e%tokens(k)%op, stack(top), stack(top+1), err)
-            end select
+        allocate(result(nrows))
+        done = 0
+        do      ! At least once, so that mistakes are found even if there are no rows
+            n = min(BLOCK, nrows - done)
+            call eval(columns, done, n, e%tokens, slot, err)
+            if (len(err) == 0 .and. slot%dtype /= DT_LOGICAL) then
+                err = 'expected a condition, but the expression gives '//dtype_name(slot%dtype)
+            end if
             if (len(err) > 0) then
                 call raise(err, stat, errmsg)
                 return
             end if
+            if (allocated(slot%valid)) then
+                result(done+1:done+n) = slot%l .and. slot%valid
+            else
+                result(done+1:done+n) = slot%l
+            end if
+            done = done + n
+            if (done == nrows) exit
         end do
-
-        if (stack(1)%dtype /= DT_LOGICAL) then
-            call raise('expected a condition, but the expression gives '//dtype_name(stack(1)%dtype), &
-                       stat, errmsg)
-            return
-        end if
-        call move_alloc(stack(1)%l, mask)
-        if (allocated(stack(1)%valid)) mask = mask .and. stack(1)%valid
+        call move_alloc(result, mask)
     end subroutine
 
-    subroutine push(columns, nrows, token, slot, err)
-        !! Load a column or literal
+    subroutine eval_column(columns, nrows, tokens, out, err)
+        !! Evaluate an expression to a new column. err is empty if it worked
         type(column_t), intent(in) :: columns(:)
         integer, intent(in) :: nrows
+        type(token_t), intent(in) :: tokens(:)
+        type(column_t), intent(out) :: out
+        character(:), allocatable, intent(inout) :: err
+        type(slot_t) :: slot
+
+        call eval(columns, 0, nrows, tokens, slot, err)
+        if (len(err) > 0) return
+        if (.not. allocated(slot%valid)) allocate(slot%valid(nrows), source=.true.)
+        select case (slot%dtype)
+        case (DT_INT64);   out = column_t(slot%i, '', slot%valid)
+        case (DT_REAL64);  out = column_t(slot%r, '', slot%valid)
+        case (DT_LOGICAL); out = column_t(slot%l, '', slot%valid)
+        case default
+            if (slot%icol > 0) then
+                out = columns(slot%icol)
+            else
+                err = 'cannot make a column from a string literal'
+            end if
+        end select
+    end subroutine
+
+    subroutine eval(columns, skip, nrows, tokens, slot, err)
+        !! Evaluate an expression for the nrows rows that come after the first `skip`
+        type(column_t), intent(in) :: columns(:)
+        integer, intent(in) :: skip, nrows
+        type(token_t), intent(in) :: tokens(:)
+        type(slot_t), intent(out) :: slot
+        character(:), allocatable, intent(inout) :: err
+        type(slot_t), allocatable :: stack(:)
+        integer :: k, top
+
+        allocate(stack(size(tokens)))
+        top = 0
+        do k = 1, size(tokens)
+            select case (tokens(k)%op)
+            case (OP_COL, OP_LIT_INT, OP_LIT_REAL, OP_LIT_LOGICAL, OP_LIT_STRING)
+                top = top + 1
+                call push(columns, skip, nrows, tokens(k), stack(top), err)
+            case (OP_NOT, OP_NEG, OP_IS_NULL)
+                call apply_unary(tokens(k)%op, nrows, stack(top), err)
+            case (OP_SUM:)
+                err = op_name(tokens(k)%op)//' can only be used in group_by, on the outside of an expression'
+            case default
+                top = top - 1
+                call apply_binary(columns, skip, nrows, tokens(k)%op, stack(top), stack(top+1), err)
+            end select
+            if (len(err) > 0) return
+        end do
+        slot%dtype = stack(1)%dtype
+        slot%icol = stack(1)%icol
+        call move_alloc(stack(1)%i, slot%i)
+        call move_alloc(stack(1)%r, slot%r)
+        call move_alloc(stack(1)%l, slot%l)
+        call move_alloc(stack(1)%valid, slot%valid)
+    end subroutine
+
+    subroutine push(columns, skip, nrows, token, slot, err)
+        !! Load a column or literal
+        type(column_t), intent(in) :: columns(:)
+        integer, intent(in) :: skip, nrows
         type(token_t), intent(in) :: token
         type(slot_t), intent(out) :: slot
         character(:), allocatable, intent(inout) :: err
-        integer :: j
+        integer :: j, last
 
+        last = skip + nrows
         select case (token%op)
         case (OP_LIT_INT)
             slot%dtype = DT_INT64
@@ -106,17 +167,17 @@ module eval_mod
                 return
             end if
             select case (columns(j)%dtype)
-            case (DT_INT32);   slot%i = int(columns(j)%i32, int64)
-            case (DT_INT64);   slot%i = columns(j)%i64
-            case (DT_REAL32);  slot%r = real(columns(j)%r32, real64)
-            case (DT_REAL64);  slot%r = columns(j)%r64
-            case (DT_LOGICAL); slot%l = columns(j)%bool
+            case (DT_INT32);   slot%i = int(columns(j)%i32(skip+1:last), int64)
+            case (DT_INT64);   slot%i = columns(j)%i64(skip+1:last)
+            case (DT_REAL32);  slot%r = real(columns(j)%r32(skip+1:last), real64)
+            case (DT_REAL64);  slot%r = columns(j)%r64(skip+1:last)
+            case (DT_LOGICAL); slot%l = columns(j)%bool(skip+1:last)
             case (DT_STRING);  slot%icol = j
             end select
             slot%dtype = columns(j)%dtype
             if (slot%dtype == DT_INT32) slot%dtype = DT_INT64
             if (slot%dtype == DT_REAL32) slot%dtype = DT_REAL64
-            if (columns(j)%null_count > 0) slot%valid = columns(j)%valid_mask()
+            if (columns(j)%null_count > 0) slot%valid = columns(j)%valid_mask(skip, nrows)
         end select
     end subroutine
 
@@ -151,10 +212,10 @@ module eval_mod
         end select
     end subroutine
 
-    subroutine apply_binary(columns, nrows, op, a, b, err)
+    subroutine apply_binary(columns, skip, nrows, op, a, b, err)
         !! Replace a with the result of `a op b`
         type(column_t), intent(in) :: columns(:)
-        integer, intent(in) :: nrows, op
+        integer, intent(in) :: skip, nrows, op
         type(slot_t), intent(inout) :: a, b
         character(:), allocatable, intent(inout) :: err
         logical :: numeric
@@ -216,7 +277,7 @@ module eval_mod
                     end select
                 end if
             else if (a%dtype == DT_STRING .and. b%dtype == DT_STRING) then
-                call compare_slots(columns, op, a, b, mask)
+                call compare_slots(columns, skip, op, a, b, mask)
             else if (a%dtype == DT_LOGICAL .and. b%dtype == DT_LOGICAL .and. op == OP_EQ) then
                 mask = a%l .eqv. b%l
             else if (a%dtype == DT_LOGICAL .and. b%dtype == DT_LOGICAL .and. op == OP_NE) then
@@ -257,22 +318,22 @@ module eval_mod
         end if
     end subroutine
 
-    subroutine compare_slots(columns, op, a, b, mask)
+    subroutine compare_slots(columns, skip, op, a, b, mask)
         !! Compare strings where each side is a column or a literal
         type(column_t), intent(in) :: columns(:)
-        integer, intent(in) :: op
+        integer, intent(in) :: skip, op
         type(slot_t), intent(in) :: a, b
         logical, intent(inout) :: mask(:)
 
         if (a%icol > 0 .and. b%icol > 0) then
-            call compare_strings(op, columns(a%icol)%chars, columns(a%icol)%offsets, 1, &
-                                 columns(b%icol)%chars, columns(b%icol)%offsets, 1, mask)
+            call compare_strings(op, columns(a%icol)%chars, columns(a%icol)%offsets(skip+1:), 1, &
+                                 columns(b%icol)%chars, columns(b%icol)%offsets(skip+1:), 1, mask)
         else if (a%icol > 0) then
-            call compare_strings(op, columns(a%icol)%chars, columns(a%icol)%offsets, 1, &
+            call compare_strings(op, columns(a%icol)%chars, columns(a%icol)%offsets(skip+1:), 1, &
                                  b%s, [0_int64, len(b%s, int64)], 0, mask)
         else if (b%icol > 0) then
             call compare_strings(op, a%s, [0_int64, len(a%s, int64)], 0, &
-                                 columns(b%icol)%chars, columns(b%icol)%offsets, 1, mask)
+                                 columns(b%icol)%chars, columns(b%icol)%offsets(skip+1:), 1, mask)
         else
             call compare_strings(op, a%s, [0_int64, len(a%s, int64)], 0, &
                                  b%s, [0_int64, len(b%s, int64)], 0, mask)
