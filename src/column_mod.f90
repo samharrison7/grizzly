@@ -15,6 +15,7 @@ module column_mod
     use, intrinsic :: iso_fortran_env, only: int8, int32, int64, real32, real64
     use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan, ieee_is_finite
     use errors_mod, only: raise, clear_error
+    use parallel_mod, only: threads_for, block_start
     implicit none
     private
 
@@ -190,6 +191,7 @@ module column_mod
         class(column_t), intent(inout) :: self
         logical, intent(in) :: valid(:)
         integer :: i, byte
+        integer(int8) :: bits
 
         if (size(valid) /= self%nrows) then
             error stop 'grizzly: valid must be the same size as the data in column "'//self%name//'"'
@@ -198,12 +200,16 @@ module column_mod
         self%null_count = count(.not. valid)
         if (self%null_count == 0) return
 
-        allocate(self%validity((self%nrows + 7) / 8), source=0_int8)
-        do i = 1, self%nrows
-            if (.not. valid(i)) cycle
-            byte = (i - 1) / 8 + 1
-            self%validity(byte) = ibset(self%validity(byte), mod(i - 1, 8))
+        allocate(self%validity((self%nrows + 7) / 8))
+        !$omp parallel do private(i, bits) num_threads(threads_for(self%nrows))
+        do byte = 1, size(self%validity)
+            bits = 0
+            do i = 8*byte - 7, min(8*byte, self%nrows)
+                if (valid(i)) bits = ibset(bits, i - 8*byte + 7)
+            end do
+            self%validity(byte) = bits
         end do
+        !$omp end parallel do
         select case (self%dtype)
         case (DT_INT32);   where (.not. valid) self%i32 = 0
         case (DT_INT64);   where (.not. valid) self%i64 = 0
@@ -223,7 +229,7 @@ module column_mod
         end if
     end function
 
-    pure function valid_mask(self, skip, nrows) result(valid)
+    function valid_mask(self, skip, nrows) result(valid)
         !! The validity bitmap unpacked to a logical array. By default that's for every
         !! row, otherwise for the nrows rows that come after the first `skip`
         class(column_t), intent(in) :: self
@@ -236,9 +242,11 @@ module column_mod
         if (present(nrows)) n = nrows
         allocate(valid(n))
         if (allocated(self%validity)) then
+            !$omp parallel do num_threads(threads_for(n))
             do i = 1, n
                 valid(i) = btest(self%validity((first + i - 1) / 8 + 1), mod(first + i - 1, 8))
             end do
+            !$omp end parallel do
         else
             valid = .true.
         end if
@@ -251,45 +259,114 @@ module column_mod
         class(column_t), intent(in) :: self
         integer, intent(in) :: rows(:)
         type(column_t) :: out
-        integer(int64) :: n
-        integer :: i, byte
+        integer(int8) :: bits
+        integer :: i, n, nt, byte, null_count
 
+        n = size(rows)
+        nt = threads_for(n)
         out%name = self%name
         out%dtype = self%dtype
-        out%nrows = size(rows)
+        out%nrows = n
         select case (self%dtype)
-        case (DT_INT32);   out%i32 = self%i32(rows)
-        case (DT_INT64);   out%i64 = self%i64(rows)
-        case (DT_REAL32);  out%r32 = self%r32(rows)
-        case (DT_REAL64);  out%r64 = self%r64(rows)
-        case (DT_LOGICAL); out%bool = self%bool(rows)
+        case (DT_INT32)
+            allocate(out%i32(n))
+            !$omp parallel do num_threads(nt)
+            do i = 1, n
+                out%i32(i) = self%i32(rows(i))
+            end do
+            !$omp end parallel do
+        case (DT_INT64)
+            allocate(out%i64(n))
+            !$omp parallel do num_threads(nt)
+            do i = 1, n
+                out%i64(i) = self%i64(rows(i))
+            end do
+            !$omp end parallel do
+        case (DT_REAL32)
+            allocate(out%r32(n))
+            !$omp parallel do num_threads(nt)
+            do i = 1, n
+                out%r32(i) = self%r32(rows(i))
+            end do
+            !$omp end parallel do
+        case (DT_REAL64)
+            allocate(out%r64(n))
+            !$omp parallel do num_threads(nt)
+            do i = 1, n
+                out%r64(i) = self%r64(rows(i))
+            end do
+            !$omp end parallel do
+        case (DT_LOGICAL)
+            allocate(out%bool(n))
+            !$omp parallel do num_threads(nt)
+            do i = 1, n
+                out%bool(i) = self%bool(rows(i))
+            end do
+            !$omp end parallel do
         case (DT_STRING)
-            allocate(out%offsets(size(rows) + 1))
-            out%offsets(1) = 0
-            do i = 1, size(rows)
-                n = self%offsets(rows(i)+1) - self%offsets(rows(i))
-                out%offsets(i+1) = out%offsets(i) + n
-            end do
-            allocate(character(len=out%offsets(size(rows) + 1)) :: out%chars)
-            do i = 1, size(rows)
-                out%chars(out%offsets(i)+1:out%offsets(i+1)) = &
-                    self%chars(self%offsets(rows(i))+1:self%offsets(rows(i)+1))
-            end do
+            call take_strings(self, rows, nt, out)
         end select
-        if (self%null_count > 0) then
-            ! The values in null rows are already blank, so only the bitmap is needed
-            allocate(out%validity((size(rows) + 7) / 8), source=0_int8)
-            do i = 1, size(rows)
+
+        ! The values in null rows are already blank, so only the bitmap is needed
+        if (self%null_count == 0) return
+        allocate(out%validity((n + 7) / 8))
+        null_count = 0
+        !$omp parallel do private(i, bits) reduction(+: null_count) num_threads(nt)
+        do byte = 1, size(out%validity)
+            bits = 0
+            do i = 8*byte - 7, min(8*byte, n)
                 if (btest(self%validity((rows(i) - 1) / 8 + 1), mod(rows(i) - 1, 8))) then
-                    byte = (i - 1) / 8 + 1
-                    out%validity(byte) = ibset(out%validity(byte), mod(i - 1, 8))
+                    bits = ibset(bits, i - 8*byte + 7)
                 else
-                    out%null_count = out%null_count + 1
+                    null_count = null_count + 1
                 end if
             end do
-            if (out%null_count == 0) deallocate(out%validity)
-        end if
+            out%validity(byte) = bits
+        end do
+        !$omp end parallel do
+        out%null_count = null_count
+        if (null_count == 0) deallocate(out%validity)
     end function
+
+    subroutine take_strings(self, rows, nt, out)
+        !! The part of take that copies strings, with nt threads
+        class(column_t), intent(in) :: self
+        integer, intent(in) :: rows(:), nt
+        type(column_t), intent(inout) :: out
+        integer(int64) :: before(nt + 1), n, m      ! Characters before each block of rows
+        integer :: i, k
+
+        ! Put the offsets within each block in the right place first. If copying had to wait
+        ! for the length of the previous string, the CPU couldn't fetch several at once
+        allocate(out%offsets(size(rows) + 1))
+        out%offsets(1) = 0
+        before(1) = 0
+        !$omp parallel do private(i, n) num_threads(nt)
+        do k = 1, nt
+            n = 0
+            do i = block_start(size(rows), nt, k), block_start(size(rows), nt, k + 1) - 1
+                n = n + self%offsets(rows(i)+1) - self%offsets(rows(i))
+                out%offsets(i+1) = n
+            end do
+            before(k+1) = n
+        end do
+        !$omp end parallel do
+        do k = 1, nt
+            before(k+1) = before(k+1) + before(k)
+        end do
+        allocate(character(len=before(nt + 1)) :: out%chars)
+        !$omp parallel do private(i, n, m) num_threads(nt)
+        do k = 1, nt
+            n = before(k)
+            do i = block_start(size(rows), nt, k), block_start(size(rows), nt, k + 1) - 1
+                m = before(k) + out%offsets(i+1)
+                out%offsets(i+1) = m
+                out%chars(n+1:m) = self%chars(self%offsets(rows(i))+1:self%offsets(rows(i)+1))
+                n = m
+            end do
+        end do
+        !$omp end parallel do
+    end subroutine
 
     ! ---- Getting values out ----
     !

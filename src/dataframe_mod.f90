@@ -6,7 +6,8 @@ module dataframe_mod
     use expr_mod, only: expr_t, op_name, OP_COL, OP_ROW_COUNT, OP_SUM
     use eval_mod, only: eval_mask, eval_column
     use order_mod, only: sort_rows, group_rows
-    use aggregate_mod, only: aggregate
+    use aggregate_mod, only: aggregate, count_rows, make_plan, plan_t
+    use parallel_mod, only: threads_for, block_start
     use errors_mod, only: raise, clear_error
     implicit none
     private
@@ -164,18 +165,36 @@ module dataframe_mod
         class(DataFrame), intent(in) :: self
         logical, intent(in) :: mask(:)
         type(DataFrame), intent(inout) :: out
-        integer, allocatable :: rows(:)
-        integer :: i, n
+        integer, allocatable :: rows(:), before(:)
+        integer :: i, k, n, last, nt
 
-        ! Write every row number but only move on if it's wanted. This avoids a branch that
-        ! the CPU can't predict, and is why there's one spare element
-        allocate(rows(count(mask) + 1))
-        n = 1
-        do i = 1, size(mask)
-            rows(n) = i
-            n = n + merge(1, 0, mask(i))
+        ! Count the rows wanted from each block, to know where they go
+        nt = threads_for(size(mask))
+        allocate(before(nt + 1), source=0)
+        !$omp parallel do num_threads(nt)
+        do k = 1, nt
+            before(k+1) = count(mask(block_start(size(mask), nt, k):block_start(size(mask), nt, k + 1) - 1))
         end do
-        call take(self, rows(:n-1), out)
+        !$omp end parallel do
+        do k = 1, nt
+            before(k+1) = before(k+1) + before(k)
+        end do
+
+        ! Write every row number but only move on if it's wanted, as the CPU can't predict
+        ! a branch on the mask
+        allocate(rows(before(nt + 1)))
+        !$omp parallel do private(i, n, last) num_threads(nt)
+        do k = 1, nt
+            n = before(k) + 1
+            last = before(k+1)
+            do i = block_start(size(mask), nt, k), block_start(size(mask), nt, k + 1) - 1
+                if (n > last) exit
+                rows(n) = i
+                n = n + merge(1, 0, mask(i))
+            end do
+        end do
+        !$omp end parallel do
+        call take(self, rows, out)
     end subroutine
 
     subroutine take(self, rows, out)
@@ -266,11 +285,12 @@ module dataframe_mod
         type(column_t), allocatable :: columns(:)
         type(column_t) :: tmp
         integer, allocatable :: group(:), first(:)
-        integer(int64), allocatable :: n(:)
+        type(plan_t) :: plan
         character(:), allocatable :: err, name
-        integer :: i, j, k, nt, op
+        integer :: j, k, nt, op
 
         call group_rows(self%columns, keys, group, first)
+        call make_plan(group, size(first), plan)
         allocate(columns(size(keys) + size(aggregates)))
         do k = 1, size(keys)
             columns(k) = self%columns(keys(k))%take(first)
@@ -299,17 +319,12 @@ module dataframe_mod
 
             associate (out_column => columns(size(keys) + k))
                 if (op == OP_ROW_COUNT) then
-                    if (allocated(n)) deallocate(n)
-                    allocate(n(size(first)), source=0_int64)
-                    do i = 1, size(group)
-                        n(group(i)) = n(group(i)) + 1
-                    end do
-                    out_column = column_t(n, name)
+                    out_column = column_t(count_rows(plan), name)
                 else if (j > 0) then
-                    call aggregate(op, self%columns(j), group, first, name, out_column, err)
+                    call aggregate(op, self%columns(j), plan, first, name, out_column, err)
                 else
                     call eval_column(self%columns, self%nrows, aggregates(k)%tokens(:nt-1), tmp, err)
-                    if (len(err) == 0) call aggregate(op, tmp, group, first, name, out_column, err)
+                    if (len(err) == 0) call aggregate(op, tmp, plan, first, name, out_column, err)
                 end if
             end associate
             if (len(err) > 0) then

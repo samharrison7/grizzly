@@ -76,6 +76,7 @@ The dataframe must be a `target`, and the pointer is only usable until the dataf
 - **`group_by`** gives groups in the order they first appear. Null is a group of its own. Aggregates ignore nulls, except `first`, `last` and `row_count`; `min` and `max` also ignore NaN. `std` and `var` divide by n-1.
 - **Names:** `use grizzly` brings in short names such as `col`, `mean`, `first` and `last`. If one clashes with a variable of yours, rename it: `use grizzly, first_value => first`.
 - **`read_csv`** makes each column int64, real64, logical or string, whichever fits first. Every value is checked, so a surprise in the last row changes the column's type rather than being an error. Empty fields and `NA` are null. IDs like `007` are read as integers unless you pass `string_columns=['id']`. Use `real_columns=['flow']` for columns that must be real64: they stay real even if they only contain integers or nulls, and anything that isn't a number is an error. See also `delimiter`, `has_header` and `null_values`.
+- **Threads:** `read_csv`, `filter`, `sort` and `group_by` use OpenMP to share work between threads, for files over about 0.5 MB and dataframes with at least 50,000 rows. fpm turns this on for you; with other build systems, compile with `-fopenmp` (without it, everything still works on one thread). Set the `OMP_NUM_THREADS` environment variable to choose how many threads to use. Results are exactly the same however many there are.
 - **Errors** stop the program, unless you pass `stat` (and optionally `errmsg`, a fixed-length character variable).
 
 ## Design

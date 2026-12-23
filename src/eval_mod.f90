@@ -11,6 +11,7 @@ module eval_mod
     use column_mod
     use expr_mod
     use errors_mod, only: raise, clear_error
+    use parallel_mod, only: threads_for
     implicit none
     private
 
@@ -41,10 +42,9 @@ module eval_mod
         logical, allocatable, intent(out) :: mask(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(slot_t) :: slot
         character(:), allocatable :: err
         logical, allocatable :: result(:)
-        integer :: done, n
+        integer :: k
 
         call clear_error(stat)
         if (.not. allocated(e%tokens)) then
@@ -53,26 +53,46 @@ module eval_mod
         end if
         err = ''
         allocate(result(nrows))
-        done = 0
-        do      ! At least once, so that mistakes are found even if there are no rows
-            n = min(BLOCK, nrows - done)
-            call eval(columns, done, n, e%tokens, slot, err)
-            if (len(err) == 0 .and. slot%dtype /= DT_LOGICAL) then
-                err = 'expected a condition, but the expression gives '//dtype_name(slot%dtype)
-            end if
-            if (len(err) > 0) then
-                call raise(err, stat, errmsg)
-                return
-            end if
-            if (allocated(slot%valid)) then
-                result(done+1:done+n) = slot%l .and. slot%valid
-            else
-                result(done+1:done+n) = slot%l
-            end if
-            done = done + n
-            if (done == nrows) exit
+        ! Any mistake will show up in the first block, even if there are no rows, so there
+        ! can't be errors in the parallel part
+        call mask_block(columns, 1, e%tokens, result, err)
+        if (len(err) > 0) then
+            call raise(err, stat, errmsg)
+            return
+        end if
+        !$omp parallel do schedule(static) num_threads(threads_for(nrows))
+        do k = 2, (nrows + BLOCK - 1) / BLOCK
+            call mask_block(columns, k, e%tokens, result)
         end do
+        !$omp end parallel do
         call move_alloc(result, mask)
+    end subroutine
+
+    subroutine mask_block(columns, k, tokens, mask, errmsg)
+        !! Evaluate a condition for block k of the rows
+        type(column_t), intent(in) :: columns(:)
+        integer, intent(in) :: k
+        type(token_t), intent(in) :: tokens(:)
+        logical, intent(inout) :: mask(:)
+        character(:), allocatable, intent(inout), optional :: errmsg
+        type(slot_t) :: slot
+        character(:), allocatable :: err
+        integer :: skip, n
+
+        skip = (k - 1) * BLOCK
+        n = min(BLOCK, size(mask) - skip)
+        err = ''
+        call eval(columns, skip, n, tokens, slot, err)
+        if (len(err) == 0 .and. slot%dtype /= DT_LOGICAL) then
+            err = 'expected a condition, but the expression gives '//dtype_name(slot%dtype)
+        end if
+        if (present(errmsg)) errmsg = err
+        if (len(err) > 0) return
+        if (allocated(slot%valid)) then
+            mask(skip+1:skip+n) = slot%l .and. slot%valid
+        else
+            mask(skip+1:skip+n) = slot%l
+        end if
     end subroutine
 
     subroutine eval_column(columns, nrows, tokens, out, err)
@@ -83,21 +103,60 @@ module eval_mod
         type(column_t), intent(out) :: out
         character(:), allocatable, intent(inout) :: err
         type(slot_t) :: slot
+        logical, allocatable :: valid(:)
+        integer :: k
 
-        call eval(columns, 0, nrows, tokens, slot, err)
+        ! As above, the first block finds any mistakes. It also finds the type
+        call eval(columns, 0, min(BLOCK, nrows), tokens, slot, err)
         if (len(err) > 0) return
-        if (.not. allocated(slot%valid)) allocate(slot%valid(nrows), source=.true.)
-        select case (slot%dtype)
-        case (DT_INT64);   out = column_t(slot%i, '', slot%valid)
-        case (DT_REAL64);  out = column_t(slot%r, '', slot%valid)
-        case (DT_LOGICAL); out = column_t(slot%l, '', slot%valid)
-        case default
+        if (slot%dtype == DT_STRING) then
             if (slot%icol > 0) then
                 out = columns(slot%icol)
             else
                 err = 'cannot make a column from a string literal'
             end if
+            return
+        end if
+
+        out%dtype = slot%dtype
+        out%nrows = nrows
+        out%name = ''
+        select case (slot%dtype)
+        case (DT_INT64);   allocate(out%i64(nrows))
+        case (DT_REAL64);  allocate(out%r64(nrows))
+        case (DT_LOGICAL); allocate(out%bool(nrows))
         end select
+        allocate(valid(nrows))
+        !$omp parallel do schedule(static) num_threads(threads_for(nrows))
+        do k = 1, (nrows + BLOCK - 1) / BLOCK
+            call column_block(columns, k, tokens, out, valid)
+        end do
+        !$omp end parallel do
+        call out%set_valid(valid)
+    end subroutine
+
+    subroutine column_block(columns, k, tokens, out, valid)
+        !! Evaluate an expression for block k of the rows
+        type(column_t), intent(in) :: columns(:)
+        integer, intent(in) :: k
+        type(token_t), intent(in) :: tokens(:)
+        type(column_t), intent(inout) :: out
+        logical, intent(inout) :: valid(:)
+        type(slot_t) :: slot
+        character(:), allocatable :: err
+        integer :: first, last
+
+        first = (k - 1) * BLOCK + 1
+        last = min(k * BLOCK, size(valid))
+        err = ''
+        call eval(columns, first - 1, last - first + 1, tokens, slot, err)
+        select case (slot%dtype)
+        case (DT_INT64);   out%i64(first:last) = slot%i
+        case (DT_REAL64);  out%r64(first:last) = slot%r
+        case (DT_LOGICAL); out%bool(first:last) = slot%l
+        end select
+        valid(first:last) = .true.
+        if (allocated(slot%valid)) valid(first:last) = slot%valid
     end subroutine
 
     subroutine eval(columns, skip, nrows, tokens, slot, err)
@@ -314,7 +373,9 @@ module eval_mod
         if (op == OP_AND) then
             a%l = a%l .and. b%l
         else
-            a%l = a%l .or. b%l
+            ! This is `a%l .or. b%l`, which gfortran 14 gets wrong when it uses AVX-512
+            ! (such as with -O3 -march=native)
+            a%l = merge(1, 0, a%l) + merge(1, 0, b%l) > 0
         end if
     end subroutine
 

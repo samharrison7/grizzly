@@ -6,11 +6,18 @@ module csv_mod
     !! the chunks so far. If a later value doesn't fit, the column moves on to the next
     !! type. Integers become reals in place, but otherwise the text of the earlier values
     !! is needed again, so that column (and only that one) is read again from the start.
+    !!
+    !! With OpenMP, the file is first split into blocks, which are read separately (as
+    !! above) and then joined together. A newline might be inside quotes, so where blocks
+    !! start is also a guess. It's right if every block ends exactly where the next one
+    !! starts. If that isn't so, or there's an error, start again with a single block. That
+    !! way, neither the result nor the error can depend on the number of threads.
     use, intrinsic :: iso_fortran_env, only: int8, int64, real64
     use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan, ieee_positive_inf
     use column_mod, only: column_t, DT_NONE, DT_INT64, DT_REAL64, DT_LOGICAL, DT_STRING
     use dataframe_mod, only: DataFrame, move_columns
     use errors_mod, only: raise, clear_error
+    !$ use omp_lib, only: omp_get_max_threads, omp_in_parallel
     implicit none
     private
 
@@ -37,6 +44,7 @@ module csv_mod
         integer :: nrows = 0            !! Number of rows in this chunk
         integer :: ncols = 0            !! 0 until the first row has been read
         integer(int64) :: position = 1  !! Where the next chunk starts
+        integer(int64) :: limit = 0     !! Only read rows that start before this
         integer :: row = 0              !! Rows before this chunk, counting the header
     end type
 
@@ -57,6 +65,15 @@ module csv_mod
         integer(int64), allocatable :: offsets(:)
         character(:), allocatable :: chars
         integer(int8), allocatable :: validity(:)
+    end type
+
+    type :: block_t
+        !! Part of a file: the rows in text(first:limit-1)
+        integer(int64) :: first = 1, limit = 1
+        integer :: nrows = 0
+        logical :: complete = .false.   !! It ended at the limit, not beyond it
+        type(builder_t), allocatable :: builders(:)
+        character(:), allocatable :: err
     end type
 
   contains
@@ -119,17 +136,19 @@ module csv_mod
         character(*), intent(in), optional :: string_columns(:), real_columns(:)
         type(column_t), allocatable, intent(out) :: columns(:)
         character(:), allocatable, intent(inout) :: err
-        integer, parameter :: FIELDS_PER_CHUNK = 16384
+        integer(int64), parameter :: MIN_BLOCK = 262144     ! Characters
         type(fields_t) :: f
         type(builder_t), allocatable :: builders(:)
+        type(block_t), allocatable :: blocks(:)
         character(20) :: number
-        integer(int64) :: start, rows
-        integer :: j, chunk, skip
+        integer(int64) :: start
+        integer :: j, skip, threads, nblocks, attempt
+        logical :: ok, has_quotes
 
         if (len(text) >= 3) then
             if (text(1:3) == char(239)//char(187)//char(191)) f%position = 4    ! UTF-8 byte order mark
         end if
-        start = f%position
+        f%limit = len(text, int64) + 1
         call find_fields(text, delim, 1, f, err)
         if (len(err) == 0 .and. f%nrows == 0) err = 'the file is empty'
         if (len(err) > 0) return
@@ -144,11 +163,6 @@ module csv_mod
                 if (text(start-1:start-1) == QUOTE) start = start - 1
             end if
         end if
-        rows = max_rows(text(start:))
-        if (rows > huge(1) - 1) then
-            err = 'too many rows'
-            return
-        end if
 
         allocate(builders(f%ncols))
         do j = 1, f%ncols
@@ -159,39 +173,344 @@ module csv_mod
                     write(number, '(i0)') j
                     b%name = 'column_'//trim(number)
                 end if
-                b%capacity = int(rows)
             end associate
         end do
         if (present(string_columns)) call fix_types(builders, string_columns, DT_STRING, err)
         if (present(real_columns)) call fix_types(builders, real_columns, DT_REAL64, err)
         if (len(err) > 0) return
 
-        ! A multiple of 8 rows, so that each chunk starts on a new byte in the validity bitmap
-        chunk = max(FIELDS_PER_CHUNK / f%ncols / 8, 8) * 8
-        do
-            f%position = start
-            f%row = skip
-            do
-                call find_fields(text, delim, chunk, f, err)
-                if (len(err) > 0) return
-                if (f%nrows == 0) exit
-                do j = 1, f%ncols
-                    if (.not. builders(j)%active .or. builders(j)%restart) cycle
-                    call add_chunk(text, f, j, null_values, builders(j), err)
-                    if (len(err) > 0) return
-                end do
-                f%row = f%row + f%nrows
+        threads = 1
+        !$ if (.not. omp_in_parallel()) threads = omp_get_max_threads()
+        nblocks = 1
+        ! Several blocks each, as some may take longer than others
+        if (threads > 1) nblocks = int(min(4_int64 * threads, (len(text, int64) - start + 1) / MIN_BLOCK))
+
+        ok = .false.
+        if (nblocks > 1) then
+            do attempt = 1, 2
+                call split(text, start, nblocks, attempt == 1, blocks, has_quotes)
+                call read_blocks(text, delim, skip, null_values, builders, blocks, ok)
+                if (ok .or. .not. has_quotes) exit
             end do
-            if (.not. any(builders%restart)) exit
-            builders%active = builders%restart
-            builders%restart = .false.
-        end do
+        end if
+        if (.not. ok) then
+            if (allocated(blocks)) deallocate(blocks)
+            allocate(blocks(1))
+            blocks(1)%first = start
+            blocks(1)%limit = len(text, int64) + 1
+            call read_blocks(text, delim, skip, null_values, builders, blocks, ok)
+            if (.not. ok) then
+                err = blocks(1)%err
+                return
+            end if
+        end if
+        if (sum(int(blocks%nrows, int64)) > huge(1) - 1) then
+            err = 'too many rows'
+            return
+        end if
 
         allocate(columns(f%ncols))
         do j = 1, f%ncols
-            call finish(builders(j), columns(j))
+            if (size(blocks) == 1) then
+                call finish(blocks(1)%builders(j), columns(j))
+            else
+                call join(blocks, j, columns(j))
+            end if
         end do
     end subroutine
+
+    subroutine split(text, start, nblocks, use_quotes, blocks, has_quotes)
+        !! Divide text(start:) into blocks of about the same size, that start at what look
+        !! like the starts of rows. If use_quotes, newlines after an odd number of quotes
+        !! are taken to be inside quotes. That's right unless there are stray quotes, as in
+        !! `5" pipe`. If not, every newline is taken to be the end of a row
+        character(*), intent(in) :: text
+        integer(int64), intent(in) :: start
+        integer, intent(in) :: nblocks
+        logical, intent(in) :: use_quotes
+        type(block_t), allocatable, intent(out) :: blocks(:)
+        logical, intent(out) :: has_quotes
+        integer(int64) :: bounds(nblocks + 1), quotes(nblocks), p
+        integer :: k
+        logical :: quoted(nblocks)
+
+        do k = 1, nblocks + 1
+            bounds(k) = start + (len(text, int64) - start + 1) * (k - 1) / nblocks
+        end do
+        !$omp parallel do schedule(static)
+        do k = 1, nblocks
+            quotes(k) = count_quotes(text(bounds(k):bounds(k+1)-1))
+        end do
+        !$omp end parallel do
+        has_quotes = any(quotes > 0)
+        do k = 1, nblocks
+            quoted(k) = use_quotes .and. mod(sum(quotes(:k-1)), 2_int64) == 1
+        end do
+
+        allocate(blocks(nblocks))
+        blocks(1)%first = start
+        !$omp parallel do schedule(static) private(p)
+        do k = 2, nblocks
+            p = bounds(k)
+            do while (p <= len(text, int64))
+                if (use_quotes .and. text(p:p) == QUOTE) quoted(k) = .not. quoted(k)
+                if (.not. quoted(k) .and. (text(p:p) == LF .or. text(p:p) == CR)) then
+                    call skip_newline(text, p)
+                    exit
+                end if
+                p = p + 1
+            end do
+            blocks(k)%first = p
+        end do
+        !$omp end parallel do
+        do k = 1, nblocks - 1
+            blocks(k)%limit = blocks(k+1)%first
+        end do
+        blocks(nblocks)%limit = len(text, int64) + 1
+    end subroutine
+
+    pure integer(int64) function count_quotes(text) result(n)
+        !! Written so that the compiler can vectorise it
+        character(*), intent(in) :: text
+        integer(int64) :: i, first
+        integer(int8) :: few
+        n = 0
+        do first = 1, len(text, int64), 100     ! Small enough that an int8 can't overflow
+            few = 0
+            do i = first, min(first + 99, len(text, int64))
+                few = few + merge(1_int8, 0_int8, text(i:i) == QUOTE)
+            end do
+            n = n + few
+        end do
+    end function
+
+    subroutine read_blocks(text, delim, skip, null_values, builders, blocks, ok)
+        !! Read every block, and then make sure that they agree on the type of each column
+        character(*), intent(in) :: text, null_values(:)
+        character, intent(in) :: delim
+        integer, intent(in) :: skip
+        type(builder_t), intent(in) :: builders(:)      !! Empty columns to start from
+        type(block_t), intent(inout) :: blocks(:)
+        logical, intent(out) :: ok
+        integer :: j, k, dtype
+        logical :: again
+
+        ok = .true.
+        !$omp parallel do schedule(dynamic) if (size(blocks) > 1) reduction(.and.: ok)
+        do k = 1, size(blocks)
+            allocate(blocks(k)%builders, source=builders)
+            call read_block(text, delim, skip, null_values, blocks(k))
+            ok = ok .and. len(blocks(k)%err) == 0 .and. blocks(k)%complete
+        end do
+        !$omp end parallel do
+        if (.not. ok .or. size(blocks) == 1) return
+
+        again = .false.
+        do j = 1, size(builders)
+            dtype = DT_NONE
+            do k = 1, size(blocks)
+                dtype = common_type(dtype, blocks(k)%builders(j)%dtype)
+            end do
+            do k = 1, size(blocks)
+                associate (b => blocks(k)%builders(j))
+                    b%active = b%dtype /= dtype .and. b%dtype /= DT_NONE
+                    ! These can be converted later, without needing the text
+                    if (b%dtype == DT_INT64 .and. dtype == DT_REAL64) b%active = b%minus_zero
+                    if (b%active) b%nrows = 0
+                    b%dtype = dtype
+                    again = again .or. b%active
+                end associate
+            end do
+        end do
+        if (.not. again) return
+        !$omp parallel do schedule(dynamic)
+        do k = 1, size(blocks)
+            if (any(blocks(k)%builders%active)) call read_block(text, delim, skip, null_values, blocks(k))
+        end do
+        !$omp end parallel do
+    end subroutine
+
+    pure integer function common_type(a, b)
+        !! The type for a column where some of it is type a and some is type b
+        integer, intent(in) :: a, b
+        if (a == b .or. b == DT_NONE) then
+            common_type = a
+        else if (a == DT_NONE) then
+            common_type = b
+        else if (min(a, b) == DT_INT64 .and. max(a, b) == DT_REAL64) then
+            common_type = DT_REAL64
+        else
+            common_type = DT_STRING
+        end if
+    end function
+
+    subroutine read_block(text, delim, skip, null_values, block)
+        !! Read the active columns of one block
+        character(*), intent(in) :: text, null_values(:)
+        character, intent(in) :: delim
+        integer, intent(in) :: skip
+        type(block_t), intent(inout) :: block
+        integer, parameter :: FIELDS_PER_CHUNK = 16384
+        type(fields_t) :: f
+        integer(int64) :: rows
+        integer :: j, chunk
+
+        block%err = ''
+        rows = max_rows(text(block%first:block%limit-1))
+        if (rows > huge(1) - 1) then
+            block%err = 'too many rows'
+            return
+        end if
+        block%builders%capacity = int(rows)
+
+        f%ncols = size(block%builders)
+        f%limit = block%limit
+        ! A multiple of 8 rows, so that each chunk starts on a new byte in the validity bitmap
+        chunk = max(FIELDS_PER_CHUNK / f%ncols / 8, 8) * 8
+        do
+            f%position = block%first
+            f%row = skip
+            do
+                call find_fields(text, delim, chunk, f, block%err)
+                if (len(block%err) > 0) return
+                if (f%nrows == 0) exit
+                do j = 1, f%ncols
+                    if (.not. block%builders(j)%active .or. block%builders(j)%restart) cycle
+                    call add_chunk(text, f, j, null_values, block%builders(j), block%err)
+                    if (len(block%err) > 0) return
+                end do
+                f%row = f%row + f%nrows
+            end do
+            if (.not. any(block%builders%restart)) exit
+            block%builders%active = block%builders%restart
+            block%builders%restart = .false.
+        end do
+        block%nrows = f%row - skip
+        block%complete = f%position == block%limit
+    end subroutine
+
+    subroutine join(blocks, j, column)
+        !! Put together the parts of column j. The parts are deallocated along the way, to
+        !! limit how much memory is needed
+        type(block_t), intent(inout) :: blocks(:)
+        integer, intent(in) :: j
+        type(column_t), intent(out) :: column
+        integer :: rows(size(blocks) + 1)               !! Rows before each block
+        integer(int64) :: chars(size(blocks) + 1)       !! Characters before each block
+        integer :: k, n
+
+        rows(1) = 0
+        chars(1) = 0
+        do k = 1, size(blocks)
+            associate (b => blocks(k)%builders(j))
+                rows(k+1) = rows(k) + blocks(k)%nrows
+                chars(k+1) = chars(k)
+                if (allocated(b%offsets)) chars(k+1) = chars(k) + b%offsets(b%nrows+1)
+                column%null_count = column%null_count + b%null_count
+            end associate
+        end do
+        n = rows(size(rows))
+        column%name = blocks(1)%builders(j)%name
+        column%dtype = blocks(1)%builders(j)%dtype
+        if (column%dtype == DT_NONE) column%dtype = DT_STRING       ! Everything is null
+        column%nrows = n
+        select case (column%dtype)
+        case (DT_INT64);   allocate(column%i64(n))
+        case (DT_REAL64);  allocate(column%r64(n))
+        case (DT_LOGICAL); allocate(column%bool(n))
+        case (DT_STRING)
+            allocate(column%offsets(n + 1))
+            column%offsets(1) = 0
+            allocate(character(len=chars(size(chars))) :: column%chars)
+        end select
+
+        ! Blocks can share a byte of the bitmap, so this isn't in parallel
+        if (column%null_count > 0) then
+            allocate(column%validity((n + 7) / 8), source=0_int8)
+            do k = 1, size(blocks)
+                call join_validity(blocks(k)%builders(j), rows(k), column%validity)
+            end do
+        end if
+
+        !$omp parallel do schedule(dynamic)
+        do k = 1, size(blocks)
+            call join_values(blocks(k)%builders(j), rows(k), chars(k), column)
+        end do
+        !$omp end parallel do
+    end subroutine
+
+    subroutine join_values(b, row, char, column)
+        !! Copy a block's values to a column, after the first `row` rows and `char` characters
+        type(builder_t), intent(inout) :: b
+        integer, intent(in) :: row
+        integer(int64), intent(in) :: char
+        type(column_t), intent(inout) :: column
+        integer :: last
+
+        last = row + b%nrows
+        select case (column%dtype)
+        case (DT_INT64)
+            if (allocated(b%i64)) then
+                column%i64(row+1:last) = b%i64(:b%nrows)
+            else
+                column%i64(row+1:last) = 0      ! Nothing but nulls
+            end if
+        case (DT_REAL64)
+            if (allocated(b%r64)) then
+                column%r64(row+1:last) = b%r64(:b%nrows)
+            else if (allocated(b%i64)) then
+                column%r64(row+1:last) = real(b%i64(:b%nrows), real64)
+            else
+                column%r64(row+1:last) = 0
+            end if
+        case (DT_LOGICAL)
+            if (allocated(b%bool)) then
+                column%bool(row+1:last) = b%bool(:b%nrows)
+            else
+                column%bool(row+1:last) = .false.
+            end if
+        case (DT_STRING)
+            if (allocated(b%offsets)) then
+                column%offsets(row+2:last+1) = b%offsets(2:b%nrows+1) + char
+                column%chars(char+1:char+b%offsets(b%nrows+1)) = b%chars(:b%offsets(b%nrows+1))
+            else
+                column%offsets(row+2:last+1) = char
+            end if
+        end select
+        if (allocated(b%i64)) deallocate(b%i64)
+        if (allocated(b%r64)) deallocate(b%r64)
+        if (allocated(b%bool)) deallocate(b%bool)
+        if (allocated(b%offsets)) deallocate(b%offsets)
+        if (allocated(b%chars)) deallocate(b%chars)
+    end subroutine
+
+    subroutine join_validity(b, row, validity)
+        !! Copy a block's validity bitmap to the bits after the first `row`
+        type(builder_t), intent(in) :: b
+        integer, intent(in) :: row
+        integer(int8), intent(inout) :: validity(:)
+        integer :: i, byte, shift, bits, rest
+
+        shift = mod(row, 8)
+        do i = 1, (b%nrows + 7) / 8
+            if (allocated(b%validity)) then
+                bits = iand(int(b%validity(i)), 255)
+            else
+                rest = min(8, b%nrows - 8 * (i - 1))        ! No nulls, so set every bit
+                bits = ishft(1, rest) - 1
+            end if
+            bits = ishft(bits, shift)
+            byte = row / 8 + i
+            validity(byte) = ior(validity(byte), to_int8(iand(bits, 255)))
+            if (bits > 255) validity(byte+1) = ior(validity(byte+1), to_int8(ishft(bits, -8)))
+        end do
+    end subroutine
+
+    pure integer(int8) function to_int8(bits)
+        !! The int8 with the same bits as a number from 0 to 255
+        integer, intent(in) :: bits
+        to_int8 = int(merge(bits - 256, bits, bits > 127), int8)
+    end function
 
     subroutine fix_types(builders, names, dtype, err)
         !! Set the types of columns that the user chose
@@ -289,10 +608,10 @@ module csv_mod
         delims = iachar(delim) * ONES
         p = f%position
 
-        do while (p <= n .and. f%nrows < chunk)
+        do while (p < f%limit .and. f%nrows < chunk)
             ! Blank lines are skipped, unless there's one column, when they are a null
             if ((text(p:p) == LF .or. text(p:p) == CR) .and. f%ncols /= 1) then
-                call skip_newline()
+                call skip_newline(text, p)
                 cycle
             end if
 
@@ -307,7 +626,7 @@ module csv_mod
                     p = p + 1
                     do
                         if (p > n) then
-                            err = 'unclosed quote in '//row_label()
+                            err = 'unclosed quote in '//trim(row_label())
                             return
                         end if
                         if (text(p:p) == QUOTE) then
@@ -321,7 +640,7 @@ module csv_mod
                     p = p + 1
                     if (p <= n) then
                         if (.not. ends_field(text(p:p))) then
-                            err = 'text after a closing quote in '//row_label()
+                            err = 'text after a closing quote in '//trim(row_label())
                             return
                         end if
                     end if
@@ -351,14 +670,14 @@ module csv_mod
                         more = .true.
                         p = p + 1
                     else
-                        call skip_newline()
+                        call skip_newline(text, p)
                     end if
                 end if
             end do
 
             if (f%ncols == 0) f%ncols = in_row
             if (in_row /= f%ncols) then
-                err = row_label()//' has a different number of fields to the first row'
+                err = trim(row_label())//' has a different number of fields to the first row'
                 return
             end if
             f%nrows = f%nrows + 1
@@ -371,14 +690,6 @@ module csv_mod
             character, intent(in) :: c
             ends_field = c == delim .or. c == LF .or. c == CR
         end function
-
-        subroutine skip_newline()
-            !! Move past LF, CR or CRLF
-            if (text(p:p) == CR .and. p < n) then
-                if (text(p+1:p+1) == LF) p = p + 1
-            end if
-            p = p + 1
-        end subroutine
 
         subroutine add_field()
             integer(int64), allocatable :: tmp(:)
@@ -397,12 +708,20 @@ module csv_mod
 
         function row_label() result(s)
             !! Rows are counted from the header, ignoring blank lines
-            character(:), allocatable :: s
-            character(20) :: tmp
-            write(tmp, '(i0)') f%row + f%nrows + 1
-            s = 'row '//trim(tmp)
+            character(20) :: s
+            write(s, '(a,i0)') 'row ', f%row + f%nrows + 1
         end function
 
+    end subroutine
+
+    pure subroutine skip_newline(text, p)
+        !! Move past LF, CR or CRLF
+        character(*), intent(in) :: text
+        integer(int64), intent(inout) :: p
+        if (text(p:p) == CR .and. p < len(text, int64)) then
+            if (text(p+1:p+1) == LF) p = p + 1
+        end if
+        p = p + 1
     end subroutine
 
     pure integer(int64) function matches(word, pattern)
@@ -426,25 +745,36 @@ module csv_mod
     end function
 
     function field(text, f, k) result(s)
-        !! The contents of field k, with doubled quotes replaced
+        !! The contents of field k, with doubled quotes replaced. Don't use this, or any
+        !! function that returns an allocatable character, in a parallel region: gfortran
+        !! keeps the length in a variable that all of the threads share
         character(*), intent(in) :: text
         type(fields_t), intent(in) :: f
         integer(int64), intent(in) :: k
         character(:), allocatable :: s
-        integer(int64) :: i, n
+        integer(int64) :: n
 
         s = text(f%first(k):f%last(k))
         if (.not. is_escaped(text, f, k)) return
+        call copy_escaped(text(f%first(k):f%last(k)), s, n)
+        s = s(:n)
+    end function
+
+    pure subroutine copy_escaped(from, to, n)
+        !! Copy text, replacing doubled quotes. n is the resulting length
+        character(*), intent(in) :: from
+        character(*), intent(inout) :: to
+        integer(int64), intent(out) :: n
+        integer(int64) :: i
         n = 0
         i = 1
-        do while (i <= len(s))
+        do while (i <= len(from, int64))
             n = n + 1
-            s(n:n) = s(i:i)
-            if (s(i:i) == QUOTE) i = i + 1
+            to(n:n) = from(i:i)
+            if (from(i:i) == QUOTE) i = i + 1
             i = i + 1
         end do
-        s = s(1:n)
-    end function
+    end subroutine
 
     subroutine add_chunk(text, f, j, null_values, b, err)
         !! Convert the fields in column j and add them to the end of a column
@@ -655,7 +985,7 @@ module csv_mod
         integer, intent(in) :: j
         logical, intent(in) :: valid(:)
         type(builder_t), intent(inout) :: b
-        character(:), allocatable :: tmp, s
+        character(:), allocatable :: tmp
         integer(int64) :: k, used, need, n
         integer :: i
 
@@ -679,9 +1009,7 @@ module csv_mod
         do i = 1, f%nrows
             if (valid(i)) then
                 if (is_escaped(text, f, k)) then
-                    s = field(text, f, k)
-                    n = len(s, int64)
-                    b%chars(used+1:used+n) = s
+                    call copy_escaped(text(f%first(k):f%last(k)), b%chars(used+1:), n)
                 else
                     n = f%last(k) - f%first(k) + 1
                     b%chars(used+1:used+n) = text(f%first(k):f%last(k))
@@ -711,7 +1039,7 @@ module csv_mod
         do i = 1, size(valid), 8
             byte = byte + 1
             bits = pack_bits(valid(i:min(i+7, size(valid))))
-            b%validity(byte) = int(merge(bits - 256, bits, bits > 127), int8)
+            b%validity(byte) = to_int8(bits)
         end do
     end subroutine
 
