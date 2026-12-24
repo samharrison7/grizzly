@@ -9,7 +9,7 @@ module expr_mod
     private
 
     public :: expr_t, token_t, col, lit, is_null, is_not_null, unary, binary, op_name
-    public :: sum, mean, min, max, count, std, var, median, first, last, row_count
+    public :: sum, mean, min, max, count, std, var, median, first_value, last_value, row_count
     public :: operator(.as.)
 
     intrinsic :: sum, min, max, count
@@ -74,11 +74,12 @@ module expr_mod
         module procedure median_expr
     end interface
 
-    interface first
+    interface first_value
+        !! Not just `first`, as that's a common name for variables
         module procedure first_expr
     end interface
 
-    interface last
+    interface last_value
         module procedure last_expr
     end interface
 
@@ -203,8 +204,8 @@ module expr_mod
         case (OP_STD); name = 'std'
         case (OP_VAR); name = 'var'
         case (OP_MEDIAN); name = 'median'
-        case (OP_FIRST); name = 'first'
-        case (OP_LAST); name = 'last'
+        case (OP_FIRST); name = 'first_value'
+        case (OP_LAST); name = 'last_value'
         case (OP_ROW_COUNT); name = 'row_count'
         case default; name = ''
         end select

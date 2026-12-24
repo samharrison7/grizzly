@@ -1,7 +1,7 @@
 module dataframe_mod
     !! A dataframe: an ordered set of named columns, all with the same number of rows.
     !! A dataframe owns its columns, so assigning one to another copies the data.
-    use, intrinsic :: iso_fortran_env, only: int32, int64, real32, real64
+    use, intrinsic :: iso_fortran_env, only: int8, int32, int64, real32, real64
     use column_mod
     use expr_mod, only: expr_t, op_name, OP_COL, OP_ROW_COUNT, OP_SUM
     use eval_mod, only: eval_mask, eval_column
@@ -133,7 +133,7 @@ module dataframe_mod
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
         type(DataFrame) :: out
-        logical, allocatable :: mask(:)
+        integer(int8), allocatable :: mask(:)
 
         call clear_error(stat)
         if (.not. allocated(self%columns)) then
@@ -150,6 +150,8 @@ module dataframe_mod
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
         type(DataFrame) :: out
+        integer(int8), allocatable :: mask8(:)
+        integer :: i
 
         call clear_error(stat)
         if (.not. allocated(self%columns)) then
@@ -157,13 +159,20 @@ module dataframe_mod
         else if (size(mask) /= self%nrows) then
             call raise('the mask must have one element per row', stat, errmsg)
         else
-            call take_rows(self, mask, out)
+            allocate(mask8(size(mask)))
+            !$omp parallel do num_threads(threads_for(size(mask)))
+            do i = 1, size(mask)
+                mask8(i) = merge(1_int8, 0_int8, mask(i))
+            end do
+            !$omp end parallel do
+            call take_rows(self, mask8, out)
         end if
     end function
 
     subroutine take_rows(self, mask, out)
+        !! Dataframe of the rows where the mask is 1 and not 0
         class(DataFrame), intent(in) :: self
-        logical, intent(in) :: mask(:)
+        integer(int8), contiguous, intent(in) :: mask(:)
         type(DataFrame), intent(inout) :: out
         integer, allocatable :: rows(:), before(:)
         integer :: i, k, n, last, nt
@@ -173,7 +182,7 @@ module dataframe_mod
         allocate(before(nt + 1), source=0)
         !$omp parallel do num_threads(nt)
         do k = 1, nt
-            before(k+1) = count(mask(block_start(size(mask), nt, k):block_start(size(mask), nt, k + 1) - 1))
+            before(k+1) = sum(int(mask(block_start(size(mask), nt, k):block_start(size(mask), nt, k + 1) - 1)))
         end do
         !$omp end parallel do
         do k = 1, nt
@@ -190,7 +199,7 @@ module dataframe_mod
             do i = block_start(size(mask), nt, k), block_start(size(mask), nt, k + 1) - 1
                 if (n > last) exit
                 rows(n) = i
-                n = n + merge(1, 0, mask(i))
+                n = n + mask(i)
             end do
         end do
         !$omp end parallel do

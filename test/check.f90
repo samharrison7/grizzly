@@ -15,6 +15,7 @@ program test
     call test_filter()
     call test_filter_nulls()
     call test_filter_large()
+    call test_filter_uncopied()
     call test_filter_errors()
     call test_dataframe_errors()
     call test_csv_types()
@@ -270,6 +271,45 @@ program test
             call check(stat /= 0, 'filter missing column, n = '//label)
             deallocate(s)
         end do
+    end subroutine
+
+    subroutine test_filter_uncopied()
+        !! Comparisons read columns and literals in place, so check each type in later blocks,
+        !! with literals on both sides and values that are used more than once
+        integer, parameter :: n = 9001
+        type(DataFrame) :: df
+        integer :: i
+        integer, allocatable :: id(:), a(:)
+        real(dp), allocatable :: x(:)
+        logical, allocatable :: v(:), l(:)
+
+        id = [(i, i = 1, n)]
+        a = mod(id * 7919, 101)
+        x = mod(id * 31, 17) / 4.0_dp
+        v = mod(id, 7) /= 0
+        l = mod(id, 3) == 0
+        df = DataFrame([column_t(id, 'id'), column_t(a, 'i4'), column_t(int(a, int64), 'i8', valid=v), &
+                        column_t(real(x, sp), 'r4', valid=v), column_t(x, 'r8'), column_t(l, 'l', valid=v)])
+        call check(same(ids(df%filter(col('i8') > 50)), pack(id, a > 50 .and. v)), 'int64 column > literal')
+        call check(same(ids(df%filter(50 > col('i8'))), pack(id, a < 50 .and. v)), 'literal > int64 column')
+        call check(same(ids(df%filter(50 >= col('i4'))), pack(id, a <= 50)), 'literal >= int32 column')
+        call check(same(ids(df%filter(2 < col('r8'))), pack(id, x > 2)), 'integer literal < real column')
+        call check(same(ids(df%filter(2.0_dp <= col('r8'))), pack(id, x >= 2)), 'literal <= real column')
+        call check(same(ids(df%filter(col('i8') >= 50.5_dp)), pack(id, a >= 50.5_dp .and. v)), 'int64 column >= real')
+        call check(same(ids(df%filter(col('i8') < col('r8'))), pack(id, a < x .and. v)), 'int64 column < real column')
+        call check(same(ids(df%filter(col('i8') == col('i4'))), pack(id, v)), 'int64 column == int32 column')
+        call check(same(ids(df%filter(col('r8') /= col('r4'))), [integer ::]), 'real64 column /= real32 column')
+        call check(same(ids(df%filter(col('r8') * 2 > col('r8') + 1)), pack(id, x * 2 > x + 1)), 'column used twice')
+        call check(same(ids(df%filter(lit(1) < lit(2))), id), 'literal < literal')
+        call check(same(ids(df%filter(lit(1) > lit(2.5_dp))), [integer ::]), 'integer literal > real literal')
+        call check(same(ids(df%filter(col('l'))), pack(id, l .and. v)), 'logical column with nulls')
+        call check(same(ids(df%filter(.not. col('l'))), pack(id, .not. l .and. v)), '.not. logical column with nulls')
+        call check(same(ids(df%filter(col('l') .or. lit(.true.))), id), '.or. true ignores nulls')
+        call check(same(ids(df%filter(col('l') /= (col('r8') > 2))), pack(id, (l .neqv. x > 2) .and. v)), 'logical /=')
+        call check(same(ids(df%filter(is_null(col('i8')) .and. col('r8') > 2)), pack(id, .not. v .and. x > 2)), &
+                   'is_null of an uncopied column')
+        call check(same(ids(df%filter(is_null(lit(1)))), [integer ::]), 'is_null of a literal')
+        call check(same(ids(df%filter(a > 50)), pack(id, a > 50)), 'large mask')
     end subroutine
 
     subroutine test_filter_errors()
@@ -714,7 +754,7 @@ program test
                         column_t([.true., .true., .false., .true., .true.], 'l')])
         g = df%group_by('key', [sum(col('i')), mean(col('x')), min(col('i')), max(col('s')), &
                                 count(col('x')), std(col('x')), var(col('x')), median(col('x')), &
-                                first(col('i')), last(col('s')), row_count(), &
+                                first_value(col('i')), last_value(col('s')), row_count(), &
                                 mean(col('l')), min(col('x')), max(col('l'))])
         call check(all(g%shape == [2, 15]), 'group_by shape')
         call g%get('key', s);       call check(s(1) == 'b' .and. s(2) == 'a', 'groups in order of appearance')
@@ -727,8 +767,8 @@ program test
         call g%get('x_var', x);     call check(all(abs(x - [7, 8]) < 1e-12_dp), 'var')
         call g%get('x_std', x);     call check(all(abs(x**2 - [7, 8]) < 1e-12_dp), 'std')
         call g%get('x_median', x);  call check(all(x == [2.0_dp, 7.0_dp]), 'median, odd and even')
-        call g%get('i_first', i4);  call check(all(i4 == [1, 2]), 'first')
-        call g%get('s_last', s);    call check(s(1) == 'r' .and. s(2) == 'z', 'last')
+        call g%get('i_first_value', i4);  call check(all(i4 == [1, 2]), 'first')
+        call g%get('s_last_value', s);    call check(s(1) == 'r' .and. s(2) == 'z', 'last')
         call g%get('row_count', n); call check(all(n == [3, 2]), 'row_count')
         call g%get('l_mean', x);    call check(abs(x(1) - 2/3.0_dp) < 1e-12_dp .and. x(2) == 1, 'mean of logicals')
         call g%get('x_min', x);     call check(all(x == [1.0_dp, 5.0_dp]), 'min of reals')
@@ -763,7 +803,7 @@ program test
                         column_t([10.0_dp, 20.0_dp, 0.0_dp, 30.0_dp, 0.0_dp], 'x', valid=[T, T, F, T, F]), &
                         column_t(['a', 'c', ' ', 'b', ' '], 's', valid=[T, T, F, T, F])])
         g = df%group_by('k', [mean(col('x')), sum(col('x')), count(col('x')), row_count(), min(col('s')), &
-                              std(col('x')), median(col('x')), last(col('x')), min(col('x'))])
+                              std(col('x')), median(col('x')), last_value(col('x')), min(col('x'))])
         call check(g%nrows == 3 .and. .not. g%columns(1)%is_valid(2), 'null is a group')
         call g%get('x_mean', x, valid=valid)
         call check(all(x(1:2) == [10, 25]) .and. all(valid .eqv. [T, T, F]), 'mean with nulls')
@@ -776,7 +816,7 @@ program test
         call g%get('x_std', x, valid=valid);    call check(all(valid .eqv. [F, T, F]), 'std needs two values')
         call g%get('x_median', x, valid=valid)
         call check(all(x(1:2) == [10, 25]) .and. .not. valid(3), 'median with nulls')
-        call g%get('x_last', x, valid=valid);   call check(all(valid .eqv. [F, T, F]), 'last keeps nulls')
+        call g%get('x_last_value', x, valid=valid);   call check(all(valid .eqv. [F, T, F]), 'last keeps nulls')
         call g%get('x_min', x, valid=valid)
         call check(all(x(1:2) == [10, 20]) .and. .not. valid(3), 'min with nulls')
 
@@ -860,9 +900,9 @@ program test
                 many(1) = df%filter(col('x') * 2 > 1 .or. col('s') == 'k1')
                 many(2) = df%sort('x')
                 many(3) = df%sort('s,x', descending=.true.)
-                many(4) = df%group_by('key', [sum(col('x')), std(col('x')), median(col('x')), last(col('s')), &
+                many(4) = df%group_by('key', [sum(col('x')), std(col('x')), median(col('x')), last_value(col('s')), &
                                               min(col('s')), max(col('x')), row_count()])
-                many(5) = df%group_by('s', [mean(col('x') * 2) .as. 'm', first(col('id')), count(col('x'))])
+                many(5) = df%group_by('s', [mean(col('x') * 2) .as. 'm', first_value(col('id')), count(col('x'))])
                 many(6) = df%group_by('key,s', [sum(col('id')), var(col('x'))])
                 if (threads == 1) one = many
                 do j = 1, size(many)

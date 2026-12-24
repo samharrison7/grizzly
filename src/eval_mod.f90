@@ -7,7 +7,7 @@ module eval_mod
     !!
     !! Conditions are evaluated in blocks of rows, so that intermediate results stay in the
     !! CPU cache rather than each being an array as long as the dataframe.
-    use, intrinsic :: iso_fortran_env, only: int64, real64
+    use, intrinsic :: iso_fortran_env, only: int8, int64, real64
     use column_mod
     use expr_mod
     use errors_mod, only: raise, clear_error
@@ -19,31 +19,40 @@ module eval_mod
 
     integer, parameter :: BLOCK = 4096      !! Rows to evaluate at a time
 
+    ! Masks are 1-byte integers that are 1 for true and 0 for false. They take a quarter of
+    ! the memory of default logicals, and gfortran is slow at using 1-byte logicals
+    integer(int8), parameter :: YES = 1, NO = 0
+
     type :: slot_t
         !! An intermediate result, for one block of rows. dtype is one of DT_INT64, DT_REAL64, DT_LOGICAL or
-        !! DT_STRING. Strings are never copied: `icol` is the column holding them, or 0
-        !! if this is the literal `s`
+        !! DT_STRING. Columns and literals aren't copied until something needs them to be
+        !! (see `load`), and strings never are
         integer :: dtype = DT_NONE
         integer(int64), allocatable :: i(:)
         real(real64), allocatable :: r(:)
-        logical, allocatable :: l(:)
-        integer :: icol = 0
+        integer(int8), allocatable :: l(:)
+        integer :: icol = 0             !! The column that has the values, or 0
+        logical :: is_literal = .false. !! Is it one of these, for every row?
+        integer(int64) :: literal_i = 0
+        real(real64) :: literal_r = 0
+        logical :: literal_l = .false.
         character(:), allocatable :: s
-        logical, allocatable :: valid(:)    !! Only allocated if there are nulls
+        integer(int8), allocatable :: valid(:)    !! Only allocated if there are nulls
     end type
 
   contains
 
     subroutine eval_mask(columns, nrows, e, mask, stat, errmsg)
-        !! Evaluate a condition. Rows where it is null are false
+        !! Evaluate a condition. The mask is 1 for the rows where it's true, and 0 where
+        !! it's false or null
         type(column_t), intent(in) :: columns(:)
         integer, intent(in) :: nrows
         type(expr_t), intent(in) :: e
-        logical, allocatable, intent(out) :: mask(:)
+        integer(int8), allocatable, intent(out) :: mask(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
         character(:), allocatable :: err
-        logical, allocatable :: result(:)
+        integer(int8), allocatable :: result(:)
         integer :: k
 
         call clear_error(stat)
@@ -73,7 +82,7 @@ module eval_mod
         type(column_t), intent(in) :: columns(:)
         integer, intent(in) :: k
         type(token_t), intent(in) :: tokens(:)
-        logical, intent(inout) :: mask(:)
+        integer(int8), intent(inout) :: mask(:)
         character(:), allocatable, intent(inout), optional :: errmsg
         type(slot_t) :: slot
         character(:), allocatable :: err
@@ -89,7 +98,7 @@ module eval_mod
         if (present(errmsg)) errmsg = err
         if (len(err) > 0) return
         if (allocated(slot%valid)) then
-            mask(skip+1:skip+n) = slot%l .and. slot%valid
+            mask(skip+1:skip+n) = iand(slot%l, slot%valid)
         else
             mask(skip+1:skip+n) = slot%l
         end if
@@ -153,10 +162,10 @@ module eval_mod
         select case (slot%dtype)
         case (DT_INT64);   out%i64(first:last) = slot%i
         case (DT_REAL64);  out%r64(first:last) = slot%r
-        case (DT_LOGICAL); out%bool(first:last) = slot%l
+        case (DT_LOGICAL); out%bool(first:last) = slot%l == YES
         end select
         valid(first:last) = .true.
-        if (allocated(slot%valid)) valid(first:last) = slot%valid
+        if (allocated(slot%valid)) valid(first:last) = slot%valid == YES
     end subroutine
 
     subroutine eval(columns, skip, nrows, tokens, slot, err)
@@ -177,7 +186,7 @@ module eval_mod
                 top = top + 1
                 call push(columns, skip, nrows, tokens(k), stack(top), err)
             case (OP_NOT, OP_NEG, OP_IS_NULL)
-                call apply_unary(tokens(k)%op, nrows, stack(top), err)
+                call apply_unary(columns, skip, nrows, tokens(k)%op, stack(top), err)
             case (OP_SUM:)
                 err = op_name(tokens(k)%op)//' can only be used in group_by, on the outside of an expression'
             case default
@@ -186,6 +195,7 @@ module eval_mod
             end select
             if (len(err) > 0) return
         end do
+        call load(columns, skip, nrows, stack(1))
         slot%dtype = stack(1)%dtype
         slot%icol = stack(1)%icol
         call move_alloc(stack(1)%i, slot%i)
@@ -195,25 +205,25 @@ module eval_mod
     end subroutine
 
     subroutine push(columns, skip, nrows, token, slot, err)
-        !! Load a column or literal
+        !! Refer to a column or literal
         type(column_t), intent(in) :: columns(:)
         integer, intent(in) :: skip, nrows
         type(token_t), intent(in) :: token
         type(slot_t), intent(out) :: slot
         character(:), allocatable, intent(inout) :: err
-        integer :: j, last
+        integer :: j
 
-        last = skip + nrows
+        slot%is_literal = token%op /= OP_COL
         select case (token%op)
         case (OP_LIT_INT)
             slot%dtype = DT_INT64
-            allocate(slot%i(nrows), source=token%i)
+            slot%literal_i = token%i
         case (OP_LIT_REAL)
             slot%dtype = DT_REAL64
-            allocate(slot%r(nrows), source=token%r)
+            slot%literal_r = token%r
         case (OP_LIT_LOGICAL)
             slot%dtype = DT_LOGICAL
-            allocate(slot%l(nrows), source=token%l)
+            slot%literal_l = token%l
         case (OP_LIT_STRING)
             slot%dtype = DT_STRING
             slot%s = token%s
@@ -225,34 +235,82 @@ module eval_mod
                 err = 'no column called "'//token%s//'"'
                 return
             end if
-            select case (columns(j)%dtype)
-            case (DT_INT32);   slot%i = int(columns(j)%i32(skip+1:last), int64)
-            case (DT_INT64);   slot%i = columns(j)%i64(skip+1:last)
-            case (DT_REAL32);  slot%r = real(columns(j)%r32(skip+1:last), real64)
-            case (DT_REAL64);  slot%r = columns(j)%r64(skip+1:last)
-            case (DT_LOGICAL); slot%l = columns(j)%bool(skip+1:last)
-            case (DT_STRING);  slot%icol = j
-            end select
+            slot%icol = j
             slot%dtype = columns(j)%dtype
             if (slot%dtype == DT_INT32) slot%dtype = DT_INT64
             if (slot%dtype == DT_REAL32) slot%dtype = DT_REAL64
-            if (columns(j)%null_count > 0) slot%valid = columns(j)%valid_mask(skip, nrows)
+            if (columns(j)%null_count > 0) call unpack_valid(columns(j), skip, nrows, slot%valid)
         end select
     end subroutine
 
-    subroutine apply_unary(op, nrows, a, err)
+    subroutine load(columns, skip, nrows, a)
+        !! Copy a column or literal to an array of the slot's own, so that it can be changed
+        type(column_t), intent(in) :: columns(:)
+        integer, intent(in) :: skip, nrows
+        type(slot_t), intent(inout) :: a
+        integer :: last
+
+        if (a%dtype == DT_STRING) return
+        last = skip + nrows
+        if (a%icol > 0) then
+            associate (column => columns(a%icol))
+                select case (column%dtype)
+                case (DT_INT32);   a%i = int(column%i32(skip+1:last), int64)
+                case (DT_INT64);   a%i = column%i64(skip+1:last)
+                case (DT_REAL32);  a%r = real(column%r32(skip+1:last), real64)
+                case (DT_REAL64);  a%r = column%r64(skip+1:last)
+                case (DT_LOGICAL); a%l = to_mask(column%bool(skip+1:last))
+                end select
+            end associate
+        else if (a%is_literal) then
+            select case (a%dtype)
+            case (DT_INT64);   allocate(a%i(nrows), source=a%literal_i)
+            case (DT_REAL64);  allocate(a%r(nrows), source=a%literal_r)
+            case (DT_LOGICAL); allocate(a%l(nrows), source=to_mask(a%literal_l))
+            end select
+        end if
+        a%icol = 0
+        a%is_literal = .false.
+    end subroutine
+
+    subroutine unpack_valid(column, skip, nrows, valid)
+        !! The validity bitmap for the nrows rows that come after the first `skip`
+        type(column_t), intent(in) :: column
+        integer, intent(in) :: skip, nrows
+        integer(int8), allocatable, intent(out) :: valid(:)
+        integer :: i, k, done
+        integer(int8), parameter :: BITS(8, 0:255) = &
+            reshape([((int(ibits(k, i, 1), int8), i = 0, 7), k = 0, 255)], [8, 256])
+            !! The bits in each possible byte, to unpack 8 rows at a time
+
+        allocate(valid(nrows))
+        done = 0
+        if (mod(skip, 8) == 0) then
+            do k = 1, nrows / 8
+                valid(8*k-7:8*k) = BITS(:, iand(int(column%validity(skip/8 + k)), 255))
+            end do
+            done = nrows / 8 * 8
+        end if
+        do i = done + 1, nrows
+            valid(i) = to_mask(btest(column%validity((skip + i - 1) / 8 + 1), mod(skip + i - 1, 8)))
+        end do
+    end subroutine
+
+    subroutine apply_unary(columns, skip, nrows, op, a, err)
         !! Replace a with the result
-        integer, intent(in) :: op, nrows
+        type(column_t), intent(in) :: columns(:)
+        integer, intent(in) :: skip, nrows, op
         type(slot_t), intent(inout) :: a
         character(:), allocatable, intent(inout) :: err
 
+        if (op /= OP_IS_NULL) call load(columns, skip, nrows, a)
         select case (op)
         case (OP_NOT)
             if (a%dtype /= DT_LOGICAL) then
                 err = 'cannot use .not. on '//dtype_name(a%dtype)
                 return
             end if
-            a%l = .not. a%l
+            a%l = YES - a%l
         case (OP_NEG)
             select case (a%dtype)
             case (DT_INT64);  a%i = -a%i
@@ -261,13 +319,15 @@ module eval_mod
             end select
         case (OP_IS_NULL)
             if (allocated(a%valid)) then
-                a%l = .not. a%valid
+                a%l = YES - a%valid
                 deallocate(a%valid)
             else
                 if (allocated(a%l)) deallocate(a%l)
-                allocate(a%l(nrows), source=.false.)
+                allocate(a%l(nrows), source=NO)
             end if
             a%dtype = DT_LOGICAL
+            a%icol = 0
+            a%is_literal = .false.
         end select
     end subroutine
 
@@ -278,7 +338,7 @@ module eval_mod
         type(slot_t), intent(inout) :: a, b
         character(:), allocatable, intent(inout) :: err
         logical :: numeric
-        logical, allocatable :: mask(:)
+        integer(int8), allocatable :: mask(:)
 
         numeric = is_numeric(a%dtype) .and. is_numeric(b%dtype)
         select case (op)
@@ -287,6 +347,8 @@ module eval_mod
                 call mismatch(merge('.and.', '.or. ', op == OP_AND), a, b, err)
                 return
             end if
+            call load(columns, skip, nrows, a)
+            call load(columns, skip, nrows, b)
             call apply_logic(op, a, b)
             return
         case (OP_ADD, OP_SUB, OP_MUL, OP_DIV)
@@ -294,6 +356,8 @@ module eval_mod
                 call mismatch('arithmetic', a, b, err)
                 return
             end if
+            call load(columns, skip, nrows, a)
+            call load(columns, skip, nrows, b)
             ! Division always gives a real, so 1/2 is 0.5
             if (a%dtype == DT_INT64 .and. b%dtype == DT_INT64 .and. op /= OP_DIV) then
                 select case (op)
@@ -314,69 +378,205 @@ module eval_mod
         case default
             allocate(mask(nrows))
             if (numeric) then
-                if (a%dtype == DT_INT64 .and. b%dtype == DT_INT64) then
-                    select case (op)
-                    case (OP_EQ); mask = a%i == b%i
-                    case (OP_NE); mask = a%i /= b%i
-                    case (OP_LT); mask = a%i < b%i
-                    case (OP_LE); mask = a%i <= b%i
-                    case (OP_GT); mask = a%i > b%i
-                    case (OP_GE); mask = a%i >= b%i
-                    end select
-                else
-                    call to_real(a)
-                    call to_real(b)
-                    select case (op)
-                    case (OP_EQ); mask = a%r == b%r
-                    case (OP_NE); mask = a%r /= b%r
-                    case (OP_LT); mask = a%r < b%r
-                    case (OP_LE); mask = a%r <= b%r
-                    case (OP_GT); mask = a%r > b%r
-                    case (OP_GE); mask = a%r >= b%r
-                    end select
-                end if
+                call compare_numbers(columns, skip, nrows, op, a, b, mask)
             else if (a%dtype == DT_STRING .and. b%dtype == DT_STRING) then
                 call compare_slots(columns, skip, op, a, b, mask)
             else if (a%dtype == DT_LOGICAL .and. b%dtype == DT_LOGICAL .and. op == OP_EQ) then
-                mask = a%l .eqv. b%l
+                call load(columns, skip, nrows, a)
+                call load(columns, skip, nrows, b)
+                mask = to_mask(a%l == b%l)
             else if (a%dtype == DT_LOGICAL .and. b%dtype == DT_LOGICAL .and. op == OP_NE) then
-                mask = a%l .neqv. b%l
+                call load(columns, skip, nrows, a)
+                call load(columns, skip, nrows, b)
+                mask = to_mask(a%l /= b%l)
             else
                 call mismatch('a comparison', a, b, err)
                 return
             end if
             call move_alloc(mask, a%l)
             a%dtype = DT_LOGICAL
+            a%icol = 0
+            a%is_literal = .false.
         end select
         call merge_valid(a, b)
+    end subroutine
+
+    subroutine compare_numbers(columns, skip, nrows, op, a, b, mask)
+        !! Compare numbers, without copying columns or literals if possible
+        type(column_t), intent(in), target :: columns(:)
+        integer, intent(in) :: skip, nrows, op
+        type(slot_t), intent(inout), target :: a, b
+        integer(int8), contiguous, intent(inout) :: mask(:)
+        integer(int64), pointer, contiguous :: ia(:), ib(:)
+        real(real64), pointer, contiguous :: ra(:), rb(:)
+
+        if (a%is_literal .and. b%is_literal) call load(columns, skip, nrows, a)
+        if (a%dtype == DT_INT64 .and. b%dtype == DT_INT64) then
+            if (.not. a%is_literal) call point_to_integers(a, ia)
+            if (.not. b%is_literal) call point_to_integers(b, ib)
+            if (b%is_literal) then
+                call compare_integers_to(op, ia, b%literal_i, mask)
+            else if (a%is_literal) then
+                call compare_integers_to(swapped(op), ib, a%literal_i, mask)
+            else
+                call compare_integers(op, ia, ib, mask)
+            end if
+        else
+            if (.not. a%is_literal) call point_to_reals(a, ra)
+            if (.not. b%is_literal) call point_to_reals(b, rb)
+            if (b%is_literal) then
+                call compare_reals_to(op, ra, literal(b), mask)
+            else if (a%is_literal) then
+                call compare_reals_to(swapped(op), rb, literal(a), mask)
+            else
+                call compare_reals(op, ra, rb, mask)
+            end if
+        end if
+
+      contains
+
+        subroutine point_to_integers(s, p)
+            type(slot_t), intent(inout), target :: s
+            integer(int64), pointer, contiguous, intent(out) :: p(:)
+            if (s%icol > 0) then
+                if (columns(s%icol)%dtype == DT_INT64) then
+                    p => columns(s%icol)%i64(skip+1:skip+nrows)
+                    return
+                end if
+            end if
+            call load(columns, skip, nrows, s)
+            p => s%i
+        end subroutine
+
+        subroutine point_to_reals(s, p)
+            type(slot_t), intent(inout), target :: s
+            real(real64), pointer, contiguous, intent(out) :: p(:)
+            if (s%icol > 0) then
+                if (columns(s%icol)%dtype == DT_REAL64) then
+                    p => columns(s%icol)%r64(skip+1:skip+nrows)
+                    return
+                end if
+            end if
+            call load(columns, skip, nrows, s)
+            call to_real(s)
+            p => s%r
+        end subroutine
+
+        pure real(real64) function literal(s)
+            type(slot_t), intent(in) :: s
+            literal = s%literal_r
+            if (s%dtype == DT_INT64) literal = real(s%literal_i, real64)
+        end function
+
+        pure integer function swapped(op)
+            !! The operator that gives the same result with the operands the other way round
+            integer, intent(in) :: op
+            select case (op)
+            case (OP_LT);  swapped = OP_GT
+            case (OP_LE);  swapped = OP_GE
+            case (OP_GT);  swapped = OP_LT
+            case (OP_GE);  swapped = OP_LE
+            case default;  swapped = op
+            end select
+        end function
+
+    end subroutine
+
+    subroutine compare_integers(op, x, y, mask)
+        integer, intent(in) :: op
+        integer(int64), contiguous, intent(in) :: x(:)
+        integer(int64), contiguous, intent(in) :: y(:)
+        integer(int8), contiguous, intent(inout) :: mask(:)
+        select case (op)
+        case (OP_EQ); mask = to_mask(x == y)
+        case (OP_NE); mask = to_mask(x /= y)
+        case (OP_LT); mask = to_mask(x < y)
+        case (OP_LE); mask = to_mask(x <= y)
+        case (OP_GT); mask = to_mask(x > y)
+        case (OP_GE); mask = to_mask(x >= y)
+        end select
+    end subroutine
+
+    subroutine compare_integers_to(op, x, y, mask)
+        integer, intent(in) :: op
+        integer(int64), contiguous, intent(in) :: x(:)
+        integer(int64), intent(in) :: y
+        integer(int8), contiguous, intent(inout) :: mask(:)
+        select case (op)
+        case (OP_EQ); mask = to_mask(x == y)
+        case (OP_NE); mask = to_mask(x /= y)
+        case (OP_LT); mask = to_mask(x < y)
+        case (OP_LE); mask = to_mask(x <= y)
+        case (OP_GT); mask = to_mask(x > y)
+        case (OP_GE); mask = to_mask(x >= y)
+        end select
+    end subroutine
+
+    subroutine compare_reals(op, x, y, mask)
+        integer, intent(in) :: op
+        real(real64), contiguous, intent(in) :: x(:)
+        real(real64), contiguous, intent(in) :: y(:)
+        integer(int8), contiguous, intent(inout) :: mask(:)
+        select case (op)
+        case (OP_EQ); mask = to_mask(x == y)
+        case (OP_NE); mask = to_mask(x /= y)
+        case (OP_LT); mask = to_mask(x < y)
+        case (OP_LE); mask = to_mask(x <= y)
+        case (OP_GT); mask = to_mask(x > y)
+        case (OP_GE); mask = to_mask(x >= y)
+        end select
+    end subroutine
+
+    subroutine compare_reals_to(op, x, y, mask)
+        integer, intent(in) :: op
+        real(real64), contiguous, intent(in) :: x(:)
+        real(real64), intent(in) :: y
+        integer(int8), contiguous, intent(inout) :: mask(:)
+        select case (op)
+        case (OP_EQ); mask = to_mask(x == y)
+        case (OP_NE); mask = to_mask(x /= y)
+        case (OP_LT); mask = to_mask(x < y)
+        case (OP_LE); mask = to_mask(x <= y)
+        case (OP_GT); mask = to_mask(x > y)
+        case (OP_GE); mask = to_mask(x >= y)
+        end select
     end subroutine
 
     subroutine apply_logic(op, a, b)
         !! Three-valued .and. and .or.
         integer, intent(in) :: op
         type(slot_t), intent(inout) :: a, b
-        logical, allocatable :: valid(:)
-        logical :: decisive
+        integer(int8) :: neutral
+        logical :: nulls
 
-        if (allocated(a%valid) .or. allocated(b%valid)) then
-            if (.not. allocated(a%valid)) allocate(a%valid(size(a%l)), source=.true.)
-            if (.not. allocated(b%valid)) allocate(b%valid(size(b%l)), source=.true.)
-            ! One operand can decide the result by itself: false for .and., true for .or.
-            decisive = op == OP_OR
-            valid = (a%valid .and. b%valid) .or. (a%valid .and. (a%l .eqv. decisive)) &
-                    .or. (b%valid .and. (b%l .eqv. decisive))
-            ! A null operand must not affect a result that the other one decided
-            where (.not. a%valid) a%l = .not. decisive
-            where (.not. b%valid) b%l = .not. decisive
-            call move_alloc(valid, a%valid)
-        end if
+        ! One operand can decide the result by itself: false for .and., true for .or. Nulls
+        ! become the other value, so that they don't affect a result that's been decided
+        neutral = merge(YES, NO, op == OP_AND)
+        nulls = allocated(a%valid) .or. allocated(b%valid)
+        if (allocated(a%valid)) call fill(a%l, a%valid)
+        if (allocated(b%valid)) call fill(b%l, b%valid)
         if (op == OP_AND) then
-            a%l = a%l .and. b%l
+            a%l = iand(a%l, b%l)
         else
-            ! This is `a%l .or. b%l`, which gfortran 14 gets wrong when it uses AVX-512
-            ! (such as with -O3 -march=native)
-            a%l = merge(1, 0, a%l) + merge(1, 0, b%l) > 0
+            a%l = ior(a%l, b%l)
         end if
+        if (.not. nulls) return
+        ! The result is known if it was decided, or if both operands are known
+        call merge_valid(a, b)
+        a%valid = ior(a%valid, ieor(a%l, neutral))
+
+      contains
+
+        subroutine fill(l, valid)
+            integer(int8), contiguous, intent(inout) :: l(:)
+            integer(int8), contiguous, intent(in) :: valid(:)
+            if (op == OP_AND) then
+                l = ior(l, YES - valid)
+            else
+                l = iand(l, valid)
+            end if
+        end subroutine
+
     end subroutine
 
     subroutine compare_slots(columns, skip, op, a, b, mask)
@@ -384,7 +584,7 @@ module eval_mod
         type(column_t), intent(in) :: columns(:)
         integer, intent(in) :: skip, op
         type(slot_t), intent(in) :: a, b
-        logical, intent(inout) :: mask(:)
+        integer(int8), intent(inout) :: mask(:)
 
         if (a%icol > 0 .and. b%icol > 0) then
             call compare_strings(op, columns(a%icol)%chars, columns(a%icol)%offsets(skip+1:), 1, &
@@ -407,7 +607,7 @@ module eval_mod
         integer, intent(in) :: op, a_step, b_step
         character(*), intent(in) :: a, b
         integer(int64), intent(in) :: a_offsets(:), b_offsets(:)
-        logical, intent(inout) :: mask(:)
+        integer(int8), intent(inout) :: mask(:)
         integer :: i, ia, ib
 
         do i = 1, size(mask)
@@ -415,16 +615,21 @@ module eval_mod
             ib = (i - 1) * b_step + 1
             associate (x => a(a_offsets(ia)+1:a_offsets(ia+1)), y => b(b_offsets(ib)+1:b_offsets(ib+1)))
                 select case (op)
-                case (OP_EQ); mask(i) = x == y
-                case (OP_NE); mask(i) = x /= y
-                case (OP_LT); mask(i) = x < y
-                case (OP_LE); mask(i) = x <= y
-                case (OP_GT); mask(i) = x > y
-                case (OP_GE); mask(i) = x >= y
+                case (OP_EQ); mask(i) = to_mask(x == y)
+                case (OP_NE); mask(i) = to_mask(x /= y)
+                case (OP_LT); mask(i) = to_mask(x < y)
+                case (OP_LE); mask(i) = to_mask(x <= y)
+                case (OP_GT); mask(i) = to_mask(x > y)
+                case (OP_GE); mask(i) = to_mask(x >= y)
                 end select
             end associate
         end do
     end subroutine
+
+    elemental integer(int8) function to_mask(l)
+        logical, intent(in) :: l
+        to_mask = merge(YES, NO, l)
+    end function
 
     pure logical function is_numeric(dtype)
         integer, intent(in) :: dtype
@@ -443,7 +648,7 @@ module eval_mod
         type(slot_t), intent(inout) :: a, b
         if (.not. allocated(b%valid)) return
         if (allocated(a%valid)) then
-            a%valid = a%valid .and. b%valid
+            a%valid = iand(a%valid, b%valid)
         else
             call move_alloc(b%valid, a%valid)
         end if
