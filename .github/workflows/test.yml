@@ -1,0 +1,44 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.compiler }} ${{ matrix.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest and newest version we support of each compiler. gfortran 14 is here too
+        # because its optimiser has got our code wrong before
+        include:
+          - {compiler: gcc, version: '11'}
+          - {compiler: gcc, version: '14'}
+          - {compiler: gcc, version: '16'}
+          # Without minus0, ifx drops the sign of minus zero
+          - {compiler: intel, version: '2026.0', flags: '-assume minus0'}
+          - {compiler: intel, version: '2026.3', flags: '-assume minus0'}
+          # fpm's release profile doesn't optimise with Flang, so ask for it
+          - {compiler: flang, version: '20', release-flags: '-O3'}
+          - {compiler: flang, version: '23', release-flags: '-O3'}
+    env:
+      OMP_NUM_THREADS: 4
+    steps:
+      - uses: actions/checkout@v7
+      - uses: fortran-lang/setup-fortran@v1
+        with:
+          compiler: ${{ matrix.compiler }}
+          version: ${{ matrix.version }}
+      - uses: fortran-lang/setup-fpm@v12
+      - name: Test (debug)
+        run: fpm test --profile debug --flag "${{ matrix.flags }}"
+      - name: Test (release)
+        run: fpm test --profile release --flag "${{ matrix.flags }} ${{ matrix.release-flags }}"

@@ -149,9 +149,9 @@ module column_mod
         integer(int64), allocatable :: offsets(:)
         character(:), allocatable :: chars
         integer :: i
-        logical :: keep(size(data))
+        logical, allocatable :: keep(:)     !! Not automatic: ifx and Flang put those on the stack
 
-        keep = .true.
+        allocate(keep(size(data)), source=.true.)
         if (present(valid)) then
             if (size(valid) == size(data)) keep = valid
         end if

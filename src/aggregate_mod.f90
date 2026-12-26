@@ -517,15 +517,18 @@ module aggregate_mod
                 better = merge(reals(i) < reals(j), reals(i) > reals(j), want_min)
                 if (reals(j) /= reals(j)) better = reals(i) == reals(i)
             else
-                associate (a => column%chars(column%offsets(i)+1:column%offsets(i+1)), &
-                           b => column%chars(column%offsets(j)+1:column%offsets(j+1)))
-                    if (want_min) then
-                        better = a < b
-                    else
-                        better = a > b
-                    end if
-                end associate
+                if (want_min) then
+                    better = string_less(i, j)
+                else
+                    better = string_less(j, i)
+                end if
             end if
+        end function
+
+        pure logical function string_less(i, j)
+            integer, intent(in) :: i, j
+            string_less = column%chars(column%offsets(i)+1:column%offsets(i+1)) < &
+                          column%chars(column%offsets(j)+1:column%offsets(j+1))
         end function
 
     end subroutine

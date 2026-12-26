@@ -551,7 +551,8 @@ program test
                 end select
             end do
             ! Errors must give the right row, whichever block it's in
-            call write_csv(text(:pos)//'1,2'//LF)
+            text(pos+1:pos+4) = '1,2'//LF
+            call write_csv(text(:pos+4))
             do threads = 1, 7, 3
                 !$ call omp_set_num_threads(threads)
                 df = read_csv(CSV_FILE, stat=stat, errmsg=msg)
@@ -610,16 +611,20 @@ program test
 
     subroutine test_csv_digits()
         !! Reals should be the closest real64 to the text, as Fortran's own read gives
-        character(30) :: numbers(16) = [character(30) :: '0.30000000000000004', &
+        character(30) :: numbers(22) = [character(30) :: '0.30000000000000004', &
             '-2.0409191213851825', '0.06390986785994632', '9007199254740993.0', '9007199254740993.00000001', &
             '123456789012345678e9', '1.23456789012345678e-9', '5.6843418860808015e-14', '1.7976931348623157e308', &
             '4.9406564584124654e-324', '0.1000000000000000055511151231', '999999999999999999.', '8.5e27', &
-            '9007199254740992.99999999999999', '100000000000000016777215.', '1125899906842624.125']
+            '9007199254740992.99999999999999', '100000000000000016777215.', '1125899906842624.125', &
+            '1.2345678901234567e-300', '-7.2057594037927945e16', '123456789012345678e290', '9.5367431640625001e-7', &
+            '0.000000000000000000e50', '2.2250738585072011e-308']
         type(DataFrame) :: df
         character(:), allocatable :: text
         real(dp), allocatable :: x(:)
         real(dp) :: want
-        integer :: i
+        real(dp), allocatable :: random(:)
+        integer, parameter :: n = 30000
+        integer :: i, k
 
         text = 'x'//LF
         do i = 1, size(numbers)
@@ -631,6 +636,21 @@ program test
             read(numbers(i), *) want
             call check(x(i) == want, 'csv digits '//trim(numbers(i)))
         end do
+
+        ! 17 digits are enough to get exactly the same number back
+        call random_seed(size=i)
+        call random_seed(put=[(k, k = 1, i)])
+        allocate(random(n))
+        call random_number(random)
+        text = repeat(' ', 25*n + 2)
+        text(:2) = 'x'//LF
+        do i = 1, n
+            random(i) = (random(i) - 0.5_dp) * 10.0_dp**(mod(i, 600) - 300)
+            write(text(25*i-22:25*i+2), '(es24.16e3,a)') random(i), LF
+        end do
+        df = from_csv(text)
+        call df%get('x', x)
+        call check(all(x == random), 'csv 17 digits')
     end subroutine
 
     subroutine test_csv_options()

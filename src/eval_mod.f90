@@ -280,7 +280,7 @@ module eval_mod
         integer(int8), allocatable, intent(out) :: valid(:)
         integer :: i, k, done
         integer(int8), parameter :: BITS(8, 0:255) = &
-            reshape([((int(ibits(k, i, 1), int8), i = 0, 7), k = 0, 255)], [8, 256])
+            reshape([(ibits(i / 8, mod(i, 8), 1), i = 0, 2047)], [8, 256])
             !! The bits in each possible byte, to unpack 8 rows at a time
 
         allocate(valid(nrows))
@@ -608,21 +608,23 @@ module eval_mod
         character(*), intent(in) :: a, b
         integer(int64), intent(in) :: a_offsets(:), b_offsets(:)
         integer(int8), intent(inout) :: mask(:)
-        integer :: i, ia, ib
+        integer(int64) :: a1, a2, b1, b2
+        integer :: i
 
         do i = 1, size(mask)
-            ia = (i - 1) * a_step + 1
-            ib = (i - 1) * b_step + 1
-            associate (x => a(a_offsets(ia)+1:a_offsets(ia+1)), y => b(b_offsets(ib)+1:b_offsets(ib+1)))
-                select case (op)
-                case (OP_EQ); mask(i) = to_mask(x == y)
-                case (OP_NE); mask(i) = to_mask(x /= y)
-                case (OP_LT); mask(i) = to_mask(x < y)
-                case (OP_LE); mask(i) = to_mask(x <= y)
-                case (OP_GT); mask(i) = to_mask(x > y)
-                case (OP_GE); mask(i) = to_mask(x >= y)
-                end select
-            end associate
+            ! Associating names with the strings would be neater, but crashes Intel's compiler
+            a1 = a_offsets((i-1)*a_step + 1) + 1
+            a2 = a_offsets((i-1)*a_step + 2)
+            b1 = b_offsets((i-1)*b_step + 1) + 1
+            b2 = b_offsets((i-1)*b_step + 2)
+            select case (op)
+            case (OP_EQ); mask(i) = to_mask(a(a1:a2) == b(b1:b2))
+            case (OP_NE); mask(i) = to_mask(a(a1:a2) /= b(b1:b2))
+            case (OP_LT); mask(i) = to_mask(a(a1:a2) < b(b1:b2))
+            case (OP_LE); mask(i) = to_mask(a(a1:a2) <= b(b1:b2))
+            case (OP_GT); mask(i) = to_mask(a(a1:a2) > b(b1:b2))
+            case (OP_GE); mask(i) = to_mask(a(a1:a2) >= b(b1:b2))
+            end select
         end do
     end subroutine
 

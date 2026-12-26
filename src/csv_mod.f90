@@ -17,6 +17,7 @@ module csv_mod
     use column_mod, only: column_t, DT_NONE, DT_INT64, DT_REAL64, DT_LOGICAL, DT_STRING
     use dataframe_mod, only: DataFrame, move_columns
     use errors_mod, only: raise, clear_error
+    use powers_mod, only: POWER_BITS
     !$ use omp_lib, only: omp_get_max_threads, omp_in_parallel
     implicit none
     private
@@ -29,13 +30,6 @@ module csv_mod
     integer(int64), parameter :: ONES = int(z'0001010101010101', int64)
     integer(int64), parameter :: LFS = 10 * ONES, CRS = 13 * ONES
     logical, parameter :: LITTLE_ENDIAN = transfer(1_int64, 'a') == achar(1)
-
-    ! A real that can hold any int64 exactly, if there is one, otherwise real64. It's 80-bit
-    ! on x86 and 128-bit on most other machines
-    integer, parameter :: LONG = selected_real_kind(18)
-    integer, parameter :: WIDE = merge(LONG, real64, LONG > 0)
-    integer :: power
-    real(WIDE), parameter :: WIDE_POWERS(0:27) = [(real(10, WIDE)**power, power = 0, 27)]
 
     type :: fields_t
         !! Where each field is in the text, for one chunk of rows
@@ -1123,7 +1117,7 @@ module csv_mod
 
     subroutine parse_real(s, x, ok)
         !! Fortran's own read is slow, and accepts things that aren't numbers (such as
-        !! "1/2"), so check the syntax here and only use read for the harder cases
+        !! "1/2"), so check the syntax here and only use read if nothing else is certain
         character(*), intent(in) :: s
         real(real64), intent(out) :: x
         logical, intent(out) :: ok
@@ -1133,9 +1127,8 @@ module csv_mod
             1e15_real64, 1e16_real64, 1e17_real64, 1e18_real64, 1e19_real64, 1e20_real64, &
             1e21_real64, 1e22_real64]
         integer(int64) :: mantissa
-        integer :: i, start, digit, ndigits, significant, decimals, exponent, sign_exp, ios
+        integer :: i, start, digit, ndigits, significant, decimals, exponent, sign_exp
         logical :: point
-        real(WIDE) :: long_x
 
         x = 0
         ok = .false.
@@ -1234,24 +1227,57 @@ module csv_mod
             return
         end if
 
-        ! The same idea in higher precision, for up to 18 digits. Rounding to real64 is then a
-        ! second rounding, which could go the wrong way if the first landed about halfway
-        ! between two real64s. If so, nudging it up and down gives different answers
-        if (digits(1.0_WIDE) >= 63 .and. significant <= 18 .and. abs(exponent) <= 27) then
-            long_x = real(mantissa, WIDE)
-            if (exponent >= 0) then
-                long_x = long_x * WIDE_POWERS(exponent)
-            else
-                long_x = long_x / WIDE_POWERS(-exponent)
-            end if
-            x = real(long_x * (1 + epsilon(long_x)), real64)
-            if (x == real(long_x * (1 - epsilon(long_x)), real64)) then
+        if (significant <= 18 .and. mantissa > 0 .and. exponent >= lbound(POWER_BITS, 1) &
+                .and. exponent <= ubound(POWER_BITS, 1)) then
+            call scale_by_ten(mantissa, exponent, x, ok)
+            if (ok) then
                 if (s(1:1) == '-') x = -x
-                ok = .true.
                 return
             end if
         end if
-        read(s, *, iostat=ios) x
+        call read_real(s, x, ok)
+    end subroutine
+
+    pure subroutine scale_by_ten(mantissa, exponent, x, ok)
+        !! The closest real64 to mantissa * 10**exponent, for mantissas from 1 to 10**18. This
+        !! is the Eisel-Lemire method, but gives up (ok is false) in the few cases in every
+        !! thousand where the rounding isn't certain, rather than working them out
+        integer(int64), intent(in) :: mantissa
+        integer, intent(in) :: exponent
+        real(real64), intent(out) :: x
+        logical, intent(out) :: ok
+        integer(int64), parameter :: LOW = 2_int64**31 - 1
+        integer(int64) :: a, a1, a2, b1, b2, middle, product
+        integer :: shift
+
+        ! Multiply the first 62 bits of each number, keeping the first 62 of the answer.
+        ! Working in halves of 31 bits means that nothing can overflow
+        shift = leadz(mantissa) - 2
+        a = shiftl(mantissa, shift)
+        a1 = shiftr(a, 31)
+        a2 = iand(a, LOW)
+        b1 = shiftr(POWER_BITS(exponent), 31)
+        b2 = iand(POWER_BITS(exponent), LOW)
+        middle = a1*b2 + a2*b1 + shiftr(a2*b2, 31)
+        product = a1*b1 + shiftr(middle, 31)
+
+        ! Rounding the power and the product down makes this too small, but by less than 2.
+        ! If rounding to real64 gives the same answer at both ends, that must be the right one
+        x = real(product, real64)
+        ok = x == real(product + 2, real64)
+        x = scale(x, shifta(217706*exponent, 16) + 1 - shift)
+    end subroutine
+
+    subroutine read_real(s, x, ok)
+        !! Fortran's own read. Intel's looks past the end of the string if there isn't a
+        !! blank there, which can make it round the wrong way
+        character(*), intent(in) :: s
+        real(real64), intent(inout) :: x
+        logical, intent(out) :: ok
+        character(len(s) + 1) :: padded
+        integer :: ios
+        padded = s
+        read(padded, *, iostat=ios) x
         ok = ios == 0
     end subroutine
 
