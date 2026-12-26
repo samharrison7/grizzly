@@ -1,0 +1,7 @@
+river,site,flow,clean
+Wye,1,2.5,true
+Severn,1,7.25,false
+Wye,2,NA,true
+Thames,1,4.0,false
+Severn,2,9.5,true
+Wye,3,3.5,false

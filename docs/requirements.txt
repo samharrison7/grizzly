@@ -1,0 +1,10 @@
+# To build the docs, from the repository root:
+#   uvx --with-requirements docs/requirements.txt --from sphinx sphinx-build -W docs docs/_build
+# then open docs/_build/index.html
+sphinx~=9.1
+myst-parser~=5.2
+pydata-sphinx-theme~=0.25.0
+sphinx-copybutton~=0.5.2
+# Young, so might change a lot between versions
+sphinx-fortran-domain==0.2.2
+ford~=7.0

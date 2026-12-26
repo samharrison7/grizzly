@@ -1,0 +1,19 @@
+    river  site     flow  clean
+     Wye     1  2.50000   true
+  Severn     1  7.25000  false
+     Wye     2     null   true
+  Thames     1  4.00000  false
+  Severn     2  9.50000   true
+     Wye     3  3.50000  false
+[6 rows x 4 columns]
+    river  site     flow  clean
+  Severn     1  7.25000  false
+  Severn     2  9.50000   true
+     Wye     3  3.50000  false
+[3 rows x 4 columns]
+Mean of the high flows:  6.75
+    river  flow_mean   double  row_count
+  Severn    8.37500  19.0000          2
+  Thames    4.00000  8.00000          1
+     Wye    3.00000  7.00000          3
+[3 rows x 4 columns]

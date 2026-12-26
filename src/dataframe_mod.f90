@@ -27,6 +27,14 @@ module dataframe_mod
         generic :: filter => filter_expr, filter_mask
             !! `df%filter(col("x") > 1)` or `df%filter(mask)` give a new dataframe with only
             !! the rows where the condition is true. Rows where it is null are dropped
+        procedure :: eval => eval_expr
+            !! `df%eval(col("x") * 2)` gives a new column. It has no name, unless given one
+            !! with .as.
+        procedure, private :: with_expressions, with_arrays
+        generic :: with_columns => with_expressions, with_arrays
+            !! `df%with_columns([col("x") * 2 .as. "double"])` or `df%with_columns(columns)`,
+            !! where columns is an array of column_t, give a new dataframe with extra
+            !! columns. If there's already a column with that name, it is replaced
         procedure, private :: sort_one, sort_many
         generic :: sort => sort_one, sort_many
             !! `df%sort("site,date")` or `df%sort(["site", "date"], descending=[.true., .false.])`
@@ -168,6 +176,131 @@ module dataframe_mod
             call take_rows(self, mask8, out)
         end if
     end function
+
+    function eval_expr(self, expression, stat, errmsg) result(out)
+        class(DataFrame), intent(in) :: self
+        type(expr_t), intent(in) :: expression
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        type(column_t) :: out
+        character(:), allocatable :: err
+
+        call clear_error(stat)
+        call make_column(self, expression, out, err)
+        if (len(err) > 0) call raise(err, stat, errmsg)
+    end function
+
+    function with_expressions(self, expressions, stat, errmsg) result(out)
+        !! All of the expressions use the original columns, even if some are being replaced
+        class(DataFrame), intent(in) :: self
+        type(expr_t), intent(in) :: expressions(:)
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        type(DataFrame) :: out
+        type(column_t), allocatable :: new(:)
+        character(:), allocatable :: err
+        integer :: k
+
+        call clear_error(stat)
+        allocate(new(size(expressions)))
+        do k = 1, size(expressions)
+            call make_column(self, expressions(k), new(k), err)
+            if (len(err) == 0) then
+                if (len(new(k)%name) == 0) err = 'new columns need a name: use .as.'
+            end if
+            if (len(err) > 0) then
+                call raise(err, stat, errmsg)
+                return
+            end if
+        end do
+        call add_columns(self, new, out, stat, errmsg)
+    end function
+
+    function with_arrays(self, columns, stat, errmsg) result(out)
+        class(DataFrame), intent(in) :: self
+        type(column_t), intent(in) :: columns(:)
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        type(DataFrame) :: out
+        call add_columns(self, columns, out, stat, errmsg)
+    end function
+
+    subroutine add_columns(self, new, out, stat, errmsg)
+        !! Dataframe with extra columns, which replace any that have the same name
+        class(DataFrame), intent(in) :: self
+        type(column_t), intent(in) :: new(:)
+        type(DataFrame), intent(inout) :: out
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        type(column_t), allocatable :: columns(:)
+        integer, allocatable :: position(:)     ! Where each new column goes
+        character(:), allocatable :: err
+        integer :: i, j, k, n
+
+        call clear_error(stat)
+        err = ''
+        allocate(position(size(new)))
+        n = self%ncols
+        do k = 1, size(new)
+            if (.not. allocated(new(k)%name)) then
+                err = 'a column has not been initialised'
+            else if (len(new(k)%name) == 0) then
+                err = 'new columns need a name'
+            else if (self%ncols > 0 .and. new(k)%nrows /= self%nrows) then
+                err = 'column "'//new(k)%name//'" is a different length to the dataframe'
+            else
+                do i = 1, k - 1
+                    if (new(i)%name == new(k)%name) err = 'more than one new column is called "'//new(k)%name//'"'
+                end do
+            end if
+            if (len(err) > 0) then
+                call raise(err, stat, errmsg)
+                return
+            end if
+            position(k) = self%column_index(new(k)%name)
+            if (position(k) == 0) then
+                n = n + 1
+                position(k) = n
+            end if
+        end do
+
+        allocate(columns(n))
+        do j = 1, self%ncols
+            if (.not. any(position == j)) columns(j) = self%columns(j)
+        end do
+        do k = 1, size(new)
+            columns(position(k)) = new(k)
+        end do
+        call move_columns(columns, out, stat, errmsg)
+    end subroutine
+
+    subroutine make_column(self, expression, out, err)
+        !! Evaluate an expression to a new column. err is empty if it worked
+        class(DataFrame), intent(in) :: self
+        type(expr_t), intent(in) :: expression
+        type(column_t), intent(out) :: out
+        character(:), allocatable, intent(out) :: err
+        integer :: j
+
+        err = ''
+        if (.not. allocated(self%columns)) then
+            err = 'cannot use an expression on a dataframe with no columns'
+            return
+        else if (.not. allocated(expression%tokens)) then
+            err = 'the expression is empty'
+            return
+        end if
+        j = 0
+        if (size(expression%tokens) == 1 .and. expression%tokens(1)%op == OP_COL) then
+            j = self%column_index(expression%tokens(1)%s)
+        end if
+        if (j > 0) then
+            out = self%columns(j)       ! Evaluating it would turn int32 into int64
+        else
+            call eval_column(self%columns, self%nrows, expression%tokens, out, err)
+        end if
+        if (len(err) == 0 .and. allocated(expression%name)) out%name = expression%name
+    end subroutine
 
     subroutine take_rows(self, mask, out)
         !! Dataframe of the rows where the mask is 1 and not 0
