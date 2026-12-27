@@ -7,15 +7,16 @@ module eval_mod
     !!
     !! Conditions are evaluated in blocks of rows, so that intermediate results stay in the
     !! CPU cache rather than each being an array as long as the dataframe.
-    use, intrinsic :: iso_fortran_env, only: int8, int64, real64
+    use, intrinsic :: iso_fortran_env, only: int8, int32, int64, real64
     use column_mod
+    use datetime_mod
     use expr_mod
     use errors_mod, only: raise, clear_error
     use parallel_mod, only: threads_for
     implicit none
     private
 
-    public :: eval_mask, eval_column
+    public :: eval_mask, eval_column, eval_rows, is_string_fill
 
     integer, parameter :: BLOCK = 4096      !! Rows to evaluate at a time
 
@@ -24,8 +25,9 @@ module eval_mod
     integer(int8), parameter :: YES = 1, NO = 0
 
     type :: slot_t
-        !! An intermediate result, for one block of rows. dtype is one of DT_INT64, DT_REAL64, DT_LOGICAL or
-        !! DT_STRING. Columns and literals aren't copied until something needs them to be
+        !! An intermediate result, for one block of rows. dtype is one of DT_INT64,
+        !! DT_REAL64, DT_LOGICAL, DT_STRING, DT_DATE, DT_DATETIME or DT_DURATION. The
+        !! last three are held in the same way as integers. Columns and literals aren't copied until something needs them to be
         !! (see `load`), and strings never are
         integer :: dtype = DT_NONE
         integer(int64), allocatable :: i(:)
@@ -115,6 +117,10 @@ module eval_mod
         logical, allocatable :: valid(:)
         integer :: k
 
+        if (is_string_fill(columns, tokens)) then
+            call fill_strings(columns, tokens, out)
+            return
+        end if
         ! As above, the first block finds any mistakes. It also finds the type
         call eval(columns, 0, min(BLOCK, nrows), tokens, slot, err)
         if (len(err) > 0) return
@@ -131,7 +137,8 @@ module eval_mod
         out%nrows = nrows
         out%name = ''
         select case (slot%dtype)
-        case (DT_INT64);   allocate(out%i64(nrows))
+        case (DT_INT64, DT_DATETIME, DT_DURATION); allocate(out%i64(nrows))
+        case (DT_DATE);    allocate(out%i32(nrows))
         case (DT_REAL64);  allocate(out%r64(nrows))
         case (DT_LOGICAL); allocate(out%bool(nrows))
         end select
@@ -142,6 +149,47 @@ module eval_mod
         end do
         !$omp end parallel do
         call out%set_valid(valid)
+    end subroutine
+
+    subroutine eval_rows(columns, skip, nrows, tokens, dtype, ints, reals, valid, err)
+        !! Evaluate an expression for the nrows rows that come after the first `skip`. The result
+        !! is in ints or reals, depending on dtype. A string isn't in either. valid is only
+        !! allocated if there are nulls, which have a value of zero
+        type(column_t), intent(in) :: columns(:)
+        integer, intent(in) :: skip, nrows
+        type(token_t), intent(in) :: tokens(:)
+        integer, intent(out) :: dtype
+        integer(int64), allocatable, intent(out) :: ints(:)
+        real(real64), allocatable, intent(out) :: reals(:)
+        integer(int8), allocatable, intent(out) :: valid(:)
+        character(:), allocatable, intent(inout) :: err
+        type(slot_t) :: slot
+        integer :: i
+
+        call eval(columns, skip, nrows, tokens, slot, err)
+        dtype = slot%dtype
+        if (len(err) > 0) return
+        if (allocated(slot%valid)) call move_alloc(slot%valid, valid)
+        select case (dtype)
+        case (DT_STRING)
+            return
+        case (DT_REAL64)
+            call move_alloc(slot%r, reals)
+            if (.not. allocated(valid)) return
+            do i = 1, nrows
+                if (valid(i) == NO) reals(i) = 0
+            end do
+        case default
+            if (dtype == DT_LOGICAL) then
+                ints = slot%l
+            else
+                call move_alloc(slot%i, ints)
+            end if
+            if (.not. allocated(valid)) return
+            do i = 1, nrows
+                if (valid(i) == NO) ints(i) = 0
+            end do
+        end select
     end subroutine
 
     subroutine column_block(columns, k, tokens, out, valid)
@@ -160,7 +208,8 @@ module eval_mod
         err = ''
         call eval(columns, first - 1, last - first + 1, tokens, slot, err)
         select case (slot%dtype)
-        case (DT_INT64);   out%i64(first:last) = slot%i
+        case (DT_INT64, DT_DATETIME, DT_DURATION); out%i64(first:last) = slot%i
+        case (DT_DATE);    out%i32(first:last) = int(slot%i, int32)
         case (DT_REAL64);  out%r64(first:last) = slot%r
         case (DT_LOGICAL); out%bool(first:last) = slot%l == YES
         end select
@@ -182,13 +231,15 @@ module eval_mod
         top = 0
         do k = 1, size(tokens)
             select case (tokens(k)%op)
-            case (OP_COL, OP_LIT_INT, OP_LIT_REAL, OP_LIT_LOGICAL, OP_LIT_STRING)
+            case (OP_COL, OP_LIT_INT, OP_LIT_REAL, OP_LIT_LOGICAL, OP_LIT_STRING, OP_LIT_DATETIME, &
+                  OP_LIT_DURATION)
                 top = top + 1
                 call push(columns, skip, nrows, tokens(k), stack(top), err)
-            case (OP_NOT, OP_NEG, OP_IS_NULL)
+            case (OP_NOT, OP_NEG, OP_IS_NULL, OP_SQRT, OP_EXP, OP_LOG, OP_LOG10, OP_ABS, &
+                  OP_YEAR:OP_DATE, OP_TOTAL_DAYS:OP_TOTAL_MICROSECONDS)
                 call apply_unary(columns, skip, nrows, tokens(k)%op, stack(top), err)
             case (OP_SUM:)
-                err = op_name(tokens(k)%op)//' can only be used in group_by, on the outside of an expression'
+                err = op_name(tokens(k)%op)//' can only be used in group_by or aggregate, on the outside of an expression'
             case default
                 top = top - 1
                 call apply_binary(columns, skip, nrows, tokens(k)%op, stack(top), stack(top+1), err)
@@ -227,11 +278,17 @@ module eval_mod
         case (OP_LIT_STRING)
             slot%dtype = DT_STRING
             slot%s = token%s
+        case (OP_LIT_DATETIME)
+            slot%dtype = DT_DATETIME
+            slot%literal_i = token%i
+            if (.not. token%l) err = 'the expression has a datetime_t with a date or time that does not exist'
+        case (OP_LIT_DURATION)
+            slot%dtype = DT_DURATION
+            slot%literal_i = token%i
+            if (.not. token%l) err = 'the expression has a duration_t that is too long'
         case (OP_COL)
-            do j = 1, size(columns)
-                if (columns(j)%name == token%s) exit
-            end do
-            if (j > size(columns)) then
+            j = position(columns, token%s)
+            if (j == 0) then
                 err = 'no column called "'//token%s//'"'
                 return
             end if
@@ -253,47 +310,30 @@ module eval_mod
         if (a%dtype == DT_STRING) return
         last = skip + nrows
         if (a%icol > 0) then
-            associate (column => columns(a%icol))
-                select case (column%dtype)
-                case (DT_INT32);   a%i = int(column%i32(skip+1:last), int64)
-                case (DT_INT64);   a%i = column%i64(skip+1:last)
-                case (DT_REAL32);  a%r = real(column%r32(skip+1:last), real64)
-                case (DT_REAL64);  a%r = column%r64(skip+1:last)
-                case (DT_LOGICAL); a%l = to_mask(column%bool(skip+1:last))
-                end select
-            end associate
+            call load_column(columns(a%icol))
         else if (a%is_literal) then
             select case (a%dtype)
-            case (DT_INT64);   allocate(a%i(nrows), source=a%literal_i)
+            case (DT_INT64, DT_DATE, DT_DATETIME, DT_DURATION); allocate(a%i(nrows), source=a%literal_i)
             case (DT_REAL64);  allocate(a%r(nrows), source=a%literal_r)
             case (DT_LOGICAL); allocate(a%l(nrows), source=to_mask(a%literal_l))
             end select
         end if
         a%icol = 0
         a%is_literal = .false.
-    end subroutine
 
-    subroutine unpack_valid(column, skip, nrows, valid)
-        !! The validity bitmap for the nrows rows that come after the first `skip`
-        type(column_t), intent(in) :: column
-        integer, intent(in) :: skip, nrows
-        integer(int8), allocatable, intent(out) :: valid(:)
-        integer :: i, k, done
-        integer(int8), parameter :: BITS(8, 0:255) = &
-            reshape([(ibits(i / 8, mod(i, 8), 1), i = 0, 2047)], [8, 256])
-            !! The bits in each possible byte, to unpack 8 rows at a time
+      contains
 
-        allocate(valid(nrows))
-        done = 0
-        if (mod(skip, 8) == 0) then
-            do k = 1, nrows / 8
-                valid(8*k-7:8*k) = BITS(:, iand(int(column%validity(skip/8 + k)), 255))
-            end do
-            done = nrows / 8 * 8
-        end if
-        do i = done + 1, nrows
-            valid(i) = to_mask(btest(column%validity((skip + i - 1) / 8 + 1), mod(skip + i - 1, 8)))
-        end do
+        subroutine load_column(column)
+            type(column_t), intent(in) :: column        ! An argument for the reason given in parallel_mod
+            select case (column%dtype)
+            case (DT_INT32, DT_DATE);   a%i = int(column%i32(skip+1:last), int64)
+            case (DT_INT64, DT_DATETIME, DT_DURATION); a%i = column%i64(skip+1:last)
+            case (DT_REAL32);  a%r = real(column%r32(skip+1:last), real64)
+            case (DT_REAL64);  a%r = column%r64(skip+1:last)
+            case (DT_LOGICAL); a%l = to_mask(column%bool(skip+1:last))
+            end select
+        end subroutine
+
     end subroutine
 
     subroutine apply_unary(columns, skip, nrows, op, a, err)
@@ -313,10 +353,38 @@ module eval_mod
             a%l = YES - a%l
         case (OP_NEG)
             select case (a%dtype)
-            case (DT_INT64);  a%i = -a%i
+            case (DT_INT64, DT_DURATION); a%i = -a%i
             case (DT_REAL64); a%r = -a%r
             case default;     err = 'cannot negate '//dtype_name(a%dtype)
             end select
+        case (OP_ABS)
+            select case (a%dtype)
+            case (DT_INT64, DT_DURATION); a%i = abs(a%i)
+            case (DT_REAL64); a%r = abs(a%r)
+            case default;     err = 'cannot use abs on '//dtype_name(a%dtype)
+            end select
+        case (OP_SQRT, OP_EXP, OP_LOG, OP_LOG10)
+            if (.not. is_numeric(a%dtype)) then
+                select case (op)
+                case (OP_SQRT);  err = 'sqrt'
+                case (OP_EXP);   err = 'exp'
+                case (OP_LOG);   err = 'log'
+                case (OP_LOG10); err = 'log10'
+                end select
+                err = 'cannot use '//err//' on '//dtype_name(a%dtype)
+                return
+            end if
+            call to_real(a)
+            select case (op)
+            case (OP_SQRT);  a%r = sqrt(a%r)
+            case (OP_EXP);   a%r = exp(a%r)
+            case (OP_LOG);   a%r = log(a%r)
+            case (OP_LOG10); a%r = log10(a%r)
+            end select
+        case (OP_YEAR:OP_DATE)
+            call apply_part(op, a, err)
+        case (OP_TOTAL_DAYS:OP_TOTAL_MICROSECONDS)
+            call apply_total(op, a, err)
         case (OP_IS_NULL)
             if (allocated(a%valid)) then
                 a%l = YES - a%valid
@@ -337,10 +405,19 @@ module eval_mod
         integer, intent(in) :: skip, nrows, op
         type(slot_t), intent(inout) :: a, b
         character(:), allocatable, intent(inout) :: err
-        logical :: numeric
+        logical :: numeric, times
         integer(int8), allocatable :: mask(:)
 
         numeric = is_numeric(a%dtype) .and. is_numeric(b%dtype)
+        times = .false.
+        if ((op >= OP_EQ .and. op <= OP_GE) .or. op == OP_FILL_NULL) then
+            if (is_time(a%dtype) .or. is_time(b%dtype)) then
+                call match_times(columns, skip, nrows, op, a, b, err)
+                if (len(err) > 0) return
+                times = .true.
+            end if
+            if (a%dtype == DT_DURATION .and. b%dtype == DT_DURATION) times = .true.
+        end if
         select case (op)
         case (OP_AND, OP_OR)
             if (a%dtype /= DT_LOGICAL .or. b%dtype /= DT_LOGICAL) then
@@ -353,7 +430,8 @@ module eval_mod
             return
         case (OP_ADD, OP_SUB, OP_MUL, OP_DIV)
             if (.not. numeric) then
-                call mismatch('arithmetic', a, b, err)
+                call time_arithmetic(columns, skip, nrows, op, a, b, err)
+                if (len(err) == 0) call merge_valid(a, b)
                 return
             end if
             call load(columns, skip, nrows, a)
@@ -375,9 +453,26 @@ module eval_mod
                 case (OP_DIV); a%r = a%r / b%r
                 end select
             end if
+        case (OP_POW)
+            if (.not. numeric) then
+                call mismatch('arithmetic', a, b, err)
+                return
+            end if
+            call apply_power(columns, skip, nrows, a, b)
+        case (OP_FILL_NULL)
+            if (a%dtype == DT_STRING .and. b%dtype == DT_STRING) then
+                err = 'fill_null on strings only works by itself: use with_columns to make a new column first'
+            else if (.not. numeric .and. a%dtype /= b%dtype) then
+                call mismatch('fill_null', a, b, err)
+            else
+                call load(columns, skip, nrows, a)
+                call load(columns, skip, nrows, b)
+                call fill_nulls(a, b)
+            end if
+            return
         case default
             allocate(mask(nrows))
-            if (numeric) then
+            if (numeric .or. times) then
                 call compare_numbers(columns, skip, nrows, op, a, b, mask)
             else if (a%dtype == DT_STRING .and. b%dtype == DT_STRING) then
                 call compare_slots(columns, skip, op, a, b, mask)
@@ -401,8 +496,400 @@ module eval_mod
         call merge_valid(a, b)
     end subroutine
 
+    subroutine match_times(columns, skip, nrows, op, a, b, err)
+        !! Get a and b ready to be compared, when at least one of them is a date or datetime.
+        !! A string constant is read as whichever it looks like. If there's one of each, the
+        !! date becomes a datetime, at midnight
+        type(column_t), intent(in) :: columns(:)
+        integer, intent(in) :: skip, nrows, op
+        type(slot_t), intent(inout) :: a, b
+        character(:), allocatable, intent(inout) :: err
+
+        call read_time(a, err)
+        call read_time(b, err)
+        if (len(err) > 0) return
+        if (.not. (is_time(a%dtype) .and. is_time(b%dtype))) then
+            if (op == OP_FILL_NULL) then
+                call mismatch('fill_null', a, b, err)
+            else
+                call mismatch('a comparison', a, b, err)
+            end if
+        else if (a%dtype /= b%dtype) then
+            call to_datetime(columns, skip, nrows, a)
+            call to_datetime(columns, skip, nrows, b)
+        end if
+    end subroutine
+
+    subroutine read_time(s, err)
+        !! If it's a string constant, make it a date or datetime constant
+        type(slot_t), intent(inout) :: s
+        character(:), allocatable, intent(inout) :: err
+        logical :: has_time, ok
+        if (.not. s%is_literal .or. s%dtype /= DT_STRING) return
+        call parse_datetime(trim(s%s), s%literal_i, has_time, ok)
+        if (.not. ok) then
+            err = '"'//trim(s%s)//'" is not a date such as 2024-01-31, or a time such as 2024-01-31 09:30'
+            return
+        end if
+        s%dtype = DT_DATETIME
+        if (has_time) return
+        s%dtype = DT_DATE
+        s%literal_i = s%literal_i / ONE_DAY
+    end subroutine
+
+    subroutine to_datetime(columns, skip, nrows, s)
+        !! Dates become midnight
+        type(column_t), intent(in) :: columns(:)
+        integer, intent(in) :: skip, nrows
+        type(slot_t), intent(inout) :: s
+        if (s%dtype /= DT_DATE) return
+        if (s%is_literal) then
+            s%literal_i = s%literal_i * ONE_DAY
+        else
+            call load(columns, skip, nrows, s)
+            s%i = s%i * ONE_DAY
+        end if
+        s%dtype = DT_DATETIME
+    end subroutine
+
+    subroutine time_arithmetic(columns, skip, nrows, op, a, b, err)
+        !! Replace a with `a op b`, where at least one isn't a number. Results that can't be
+        !! stored are null, such as a date after the year 9999 or a duration divided by zero
+        type(column_t), intent(in) :: columns(:)
+        integer, intent(in) :: skip, nrows, op
+        type(slot_t), intent(inout) :: a, b
+        character(:), allocatable, intent(inout) :: err
+        logical :: durations(2), times(2), sums
+        integer(int64) :: first, last
+        integer :: dtype
+
+        sums = op == OP_ADD .or. op == OP_SUB
+        if (op == OP_SUB .and. (is_time(a%dtype) .or. is_time(b%dtype))) then
+            call read_time(a, err)
+            call read_time(b, err)
+            if (len(err) > 0) return
+        end if
+        durations = [a%dtype, b%dtype] == DT_DURATION
+        times = [is_time(a%dtype), is_time(b%dtype)]
+
+        dtype = DT_NONE
+        first = -huge(first)
+        last = huge(last)
+        if (sums .and. all(durations)) then
+            dtype = DT_DURATION
+        else if (op == OP_SUB .and. all(times)) then
+            dtype = DT_DURATION
+            call to_datetime(columns, skip, nrows, a)
+            call to_datetime(columns, skip, nrows, b)
+        else if ((sums .and. times(1) .and. durations(2)) .or. (op == OP_ADD .and. durations(1) .and. times(2))) then
+            ! A date stays a date if this adds a constant number of whole days. That can't
+            ! depend on the values in a column, as each block has to give the same type
+            call shift_date(a, b)
+            call shift_date(b, a)
+            dtype = DT_DATETIME
+            if (a%dtype == DT_DATE .or. b%dtype == DT_DATE) dtype = DT_DATE
+            first = FIRST_DAY
+            last = LAST_DAY
+            if (dtype == DT_DATETIME) then
+                first = FIRST_DAY * ONE_DAY
+                last = (LAST_DAY + 1) * ONE_DAY - 1
+            end if
+        end if
+
+        if (dtype /= DT_NONE) then
+            call load(columns, skip, nrows, a)
+            call load(columns, skip, nrows, b)
+            call add_integers(merge(-1, 1, op == OP_SUB), first, last, a, b)
+            a%dtype = dtype
+        else if (op == OP_DIV .and. all(durations)) then
+            call load(columns, skip, nrows, a)
+            call load(columns, skip, nrows, b)
+            a%r = real(a%i, real64) / real(b%i, real64)
+            a%dtype = DT_REAL64
+        else if ((op == OP_MUL .and. ((durations(1) .and. is_numeric(b%dtype)) .or. &
+                                      (is_numeric(a%dtype) .and. durations(2)))) .or. &
+                 (op == OP_DIV .and. durations(1) .and. is_numeric(b%dtype))) then
+            call load(columns, skip, nrows, a)
+            call load(columns, skip, nrows, b)
+            call scale_duration(op, a, b)
+        else
+            call mismatch('arithmetic', a, b, err)
+            if (sums .and. (any(times) .or. any(durations)) .and. (is_numeric(a%dtype) .or. is_numeric(b%dtype))) then
+                err = err//': use a duration instead of a number, such as duration_t(days=1)'
+            end if
+        end if
+
+      contains
+
+        subroutine shift_date(date, by)
+            !! Get ready to add a duration to a date
+            type(slot_t), intent(inout) :: date, by
+            if (date%dtype /= DT_DATE) return
+            if (by%is_literal .and. mod(by%literal_i, ONE_DAY) == 0) then
+                by%literal_i = by%literal_i / ONE_DAY
+            else
+                call to_datetime(columns, skip, nrows, date)
+            end if
+        end subroutine
+
+    end subroutine
+
+    subroutine add_integers(sign, first, last, a, b)
+        !! a + sign * b, or null if it isn't between first and last
+        integer, intent(in) :: sign
+        integer(int64), intent(in) :: first, last
+        type(slot_t), intent(inout) :: a, b
+        integer :: i
+        do i = 1, size(a%i)
+            ! The integers could overflow, so estimate it first
+            if (abs(real(a%i(i), real64) + sign * real(b%i(i), real64)) < LONGEST) then
+                a%i(i) = a%i(i) + sign * b%i(i)
+                if (a%i(i) < first .or. a%i(i) > last) call make_null(a, i)
+            else
+                call make_null(a, i)
+            end if
+        end do
+    end subroutine
+
+    subroutine scale_duration(op, a, b)
+        !! Multiply a duration and a number, or divide a duration by a number, rounding to the
+        !! nearest microsecond
+        integer, intent(in) :: op
+        type(slot_t), intent(inout) :: a, b
+        real(real64), allocatable :: x(:)
+        integer(int64), allocatable :: exact(:)
+        logical :: is_exact
+        integer :: i
+
+        ! Reals can't hold every integer, so don't use them to multiply two integers
+        is_exact = op == OP_MUL .and. a%dtype /= DT_REAL64 .and. b%dtype /= DT_REAL64
+        if (is_exact) exact = a%i
+        if (a%dtype /= DT_REAL64) a%r = real(a%i, real64)
+        if (b%dtype /= DT_REAL64) b%r = real(b%i, real64)
+        if (op == OP_MUL) then
+            x = a%r * b%r
+        else
+            x = a%r / b%r
+        end if
+        if (.not. allocated(a%i)) allocate(a%i(size(x)))
+        do i = 1, size(x)
+            if (.not. abs(x(i)) < LONGEST) then         ! It might be NaN
+                call make_null(a, i)
+            else if (is_exact) then
+                a%i(i) = exact(i) * b%i(i)
+            else
+                a%i(i) = nint(x(i), int64)
+            end if
+        end do
+        a%dtype = DT_DURATION
+    end subroutine
+
+    subroutine make_null(a, i)
+        type(slot_t), intent(inout) :: a
+        integer, intent(in) :: i
+        a%i(i) = 0
+        if (.not. allocated(a%valid)) allocate(a%valid(size(a%i)), source=YES)
+        a%valid(i) = NO
+    end subroutine
+
+    subroutine apply_total(op, a, err)
+        !! Replace durations with a real number of days, hours and so on
+        integer, intent(in) :: op
+        type(slot_t), intent(inout) :: a
+        character(:), allocatable, intent(inout) :: err
+        real(real64) :: unit
+
+        if (a%dtype /= DT_DURATION) then
+            err = 'cannot get the total time from '//dtype_name(a%dtype)//', as it is not a duration'
+            return
+        end if
+        select case (op)
+        case (OP_TOTAL_DAYS);    unit = 86400e6_real64
+        case (OP_TOTAL_HOURS);   unit = 3600e6_real64
+        case (OP_TOTAL_MINUTES); unit = 60e6_real64
+        case (OP_TOTAL_SECONDS); unit = 1e6_real64
+        case default;            unit = 1
+        end select
+        a%r = real(a%i, real64) / unit
+        a%dtype = DT_REAL64
+    end subroutine
+
+    subroutine apply_part(op, a, err)
+        !! Replace dates or datetimes with part of them, such as the year
+        integer, intent(in) :: op
+        type(slot_t), intent(inout) :: a
+        character(:), allocatable, intent(inout) :: err
+        integer(int64) :: days, rest
+        integer :: i, year, month, day_of_month
+        logical :: is_date
+
+        is_date = a%dtype == DT_DATE
+        if (.not. is_time(a%dtype)) then
+            err = 'cannot get part of a date from '//dtype_name(a%dtype)
+            return
+        end if
+        do i = 1, size(a%i)
+            days = a%i(i)
+            rest = 0
+            if (.not. is_date) then
+                days = days_in(a%i(i))
+                rest = (a%i(i) - days * ONE_DAY) / 1000000      ! Seconds
+            end if
+            select case (op)
+            case (OP_DATE);    a%i(i) = days
+            case (OP_WEEKDAY); a%i(i) = modulo(days + 3, 7_int64) + 1     ! 1970-01-01 was a Thursday
+            case (OP_HOUR);    a%i(i) = rest / 3600
+            case (OP_MINUTE);  a%i(i) = mod(rest / 60, 60_int64)
+            case (OP_SECOND);  a%i(i) = mod(rest, 60_int64)
+            case default
+                call date_from_days(days, year, month, day_of_month)
+                select case (op)
+                case (OP_YEAR);  a%i(i) = year
+                case (OP_MONTH); a%i(i) = month
+                case (OP_DAY);   a%i(i) = day_of_month
+                case (OP_DAY_OF_YEAR); a%i(i) = days - days_from_date(year, 1, 1) + 1
+                end select
+            end select
+        end do
+        a%dtype = merge(DT_DATE, DT_INT64, op == OP_DATE)
+    end subroutine
+
+    subroutine apply_power(columns, skip, nrows, a, b)
+        !! Replace a with a ** b. An integer to a constant power stays an integer, unless the
+        !! power is negative. Anything else is real, so 2 ** (-1) is 0.5. The type can't depend
+        !! on the values in a column, as each block has to give the same type
+        type(column_t), intent(in) :: columns(:)
+        integer, intent(in) :: skip, nrows
+        type(slot_t), intent(inout) :: a, b
+        integer(int64) :: power
+        logical :: is_constant
+
+        power = b%literal_i
+        is_constant = b%is_literal .and. b%dtype == DT_INT64
+        if (is_constant) is_constant = abs(power) <= huge(1)
+        call load(columns, skip, nrows, a)
+        if (is_constant .and. a%dtype == DT_INT64 .and. power >= 0) then
+            a%i = a%i ** int(power)
+        else if (is_constant) then
+            call to_real(a)
+            a%r = a%r ** int(power)
+        else
+            call load(columns, skip, nrows, b)
+            call to_real(a)
+            call to_real(b)
+            a%r = a%r ** b%r
+        end if
+    end subroutine
+
+    subroutine fill_nulls(a, b)
+        !! Replace the nulls in a with the values in b, which may also be null
+        type(slot_t), intent(inout) :: a, b
+        integer :: i
+
+        ! Even if there are no nulls in this block, the type has to match the other blocks
+        if (a%dtype /= b%dtype) then
+            call to_real(a)
+            call to_real(b)
+        end if
+        if (.not. allocated(a%valid)) return
+        do i = 1, size(a%valid)
+            if (a%valid(i) == YES) cycle
+            select case (a%dtype)
+            case (DT_INT64, DT_DATE, DT_DATETIME, DT_DURATION); a%i(i) = b%i(i)
+            case (DT_REAL64);  a%r(i) = b%r(i)
+            case (DT_LOGICAL); a%l(i) = b%l(i)
+            end select
+        end do
+        if (allocated(b%valid)) then
+            a%valid = ior(a%valid, b%valid)
+        else
+            deallocate(a%valid)
+        end if
+    end subroutine
+
+    logical function is_string_fill(columns, tokens)
+        !! Is this fill_null for a string column, with another column or a constant?
+        type(column_t), intent(in) :: columns(:)
+        type(token_t), intent(in) :: tokens(:)
+        integer :: k
+        is_string_fill = .false.
+        if (size(tokens) /= 3) return
+        if (tokens(3)%op /= OP_FILL_NULL) return
+        do k = 1, 2
+            if (k == 2 .and. tokens(k)%op == OP_LIT_STRING) cycle
+            if (tokens(k)%op /= OP_COL) return
+            if (position(columns, tokens(k)%s) == 0) return
+            if (columns(position(columns, tokens(k)%s))%dtype /= DT_STRING) return
+        end do
+        is_string_fill = .true.
+    end function
+
+    subroutine fill_strings(columns, tokens, out)
+        !! fill_null for strings. They vary in length, so this can't be done in blocks
+        type(column_t), intent(in), target :: columns(:)
+        type(token_t), intent(in) :: tokens(:)
+        type(column_t), intent(inout) :: out
+        type(column_t), pointer :: a, b
+        integer(int64), allocatable :: offsets(:)
+        character(:), allocatable :: chars, constant
+        logical, allocatable :: valid(:)
+        integer(int64) :: n
+        integer :: i
+
+        a => columns(position(columns, tokens(1)%s))
+        nullify(b)
+        if (tokens(2)%op == OP_COL) then
+            b => columns(position(columns, tokens(2)%s))
+        else
+            constant = trim(tokens(2)%s)
+        end if
+        if (a%null_count == 0) then
+            out = a
+            out%name = ''
+            return
+        end if
+
+        valid = a%valid_mask()
+        allocate(offsets(a%nrows + 1))
+        offsets(1) = 0
+        do i = 1, a%nrows
+            if (valid(i)) then
+                n = a%offsets(i+1) - a%offsets(i)
+            else if (associated(b)) then
+                n = b%offsets(i+1) - b%offsets(i)
+            else
+                n = len(constant)
+            end if
+            offsets(i+1) = offsets(i) + n
+        end do
+        allocate(character(len=offsets(a%nrows + 1)) :: chars)
+        do i = 1, a%nrows
+            if (valid(i)) then
+                chars(offsets(i)+1:offsets(i+1)) = a%chars(a%offsets(i)+1:a%offsets(i+1))
+            else if (associated(b)) then
+                chars(offsets(i)+1:offsets(i+1)) = b%chars(b%offsets(i)+1:b%offsets(i+1))
+                valid(i) = b%is_valid(i)
+            else
+                chars(offsets(i)+1:offsets(i+1)) = constant
+                valid(i) = .true.
+            end if
+        end do
+        out = string_column(offsets, chars, '', valid)
+    end subroutine
+
+    pure integer function position(columns, name)
+        !! Which column has this name? 0 if none do
+        type(column_t), intent(in) :: columns(:)
+        character(*), intent(in) :: name
+        integer :: j
+        position = 0
+        do j = 1, size(columns)
+            if (columns(j)%name == name) position = j
+        end do
+    end function
+
     subroutine compare_numbers(columns, skip, nrows, op, a, b, mask)
-        !! Compare numbers, without copying columns or literals if possible
+        !! Compare numbers or times, without copying columns or literals if possible
         type(column_t), intent(in), target :: columns(:)
         integer, intent(in) :: skip, nrows, op
         type(slot_t), intent(inout), target :: a, b
@@ -411,7 +898,7 @@ module eval_mod
         real(real64), pointer, contiguous :: ra(:), rb(:)
 
         if (a%is_literal .and. b%is_literal) call load(columns, skip, nrows, a)
-        if (a%dtype == DT_INT64 .and. b%dtype == DT_INT64) then
+        if (a%dtype /= DT_REAL64 .and. b%dtype /= DT_REAL64) then
             if (.not. a%is_literal) call point_to_integers(a, ia)
             if (.not. b%is_literal) call point_to_integers(b, ib)
             if (b%is_literal) then
@@ -439,7 +926,7 @@ module eval_mod
             type(slot_t), intent(inout), target :: s
             integer(int64), pointer, contiguous, intent(out) :: p(:)
             if (s%icol > 0) then
-                if (columns(s%icol)%dtype == DT_INT64) then
+                if (allocated(columns(s%icol)%i64)) then
                     p => columns(s%icol)%i64(skip+1:skip+nrows)
                     return
                 end if

@@ -14,12 +14,14 @@ module column_mod
     !! than Arrow's bits.
     use, intrinsic :: iso_fortran_env, only: int8, int32, int64, real32, real64
     use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan, ieee_is_finite
+    use datetime_mod
     use errors_mod, only: raise, clear_error
     use parallel_mod, only: threads_for, block_start
     implicit none
     private
 
-    public :: column_t, string_column, dtype_name
+    public :: column_t, string_column, duration_column, copy_column, dtype_name, is_time, append_validity, stack_column, &
+        unpack_valid
 
     integer, parameter, public :: DT_NONE = 0
     integer, parameter, public :: DT_INT32 = 1
@@ -28,6 +30,9 @@ module column_mod
     integer, parameter, public :: DT_REAL64 = 4
     integer, parameter, public :: DT_LOGICAL = 5
     integer, parameter, public :: DT_STRING = 6
+    integer, parameter, public :: DT_DATE = 7           !! Days since 1970-01-01, in i32
+    integer, parameter, public :: DT_DATETIME = 8       !! Microseconds since then, in i64
+    integer, parameter, public :: DT_DURATION = 9       !! Microseconds, in i64
 
     type :: column_t
         !! Only the storage matching `dtype` is allocated. Treat the storage components as
@@ -50,9 +55,10 @@ module column_mod
         procedure :: valid_mask
         procedure :: set_valid
         procedure :: take
+        procedure :: take_or_null
         procedure :: format_value
-        procedure, private :: get_i32, get_i64, get_r32, get_r64, get_bool, get_string
-        generic :: get => get_i32, get_i64, get_r32, get_r64, get_bool, get_string
+        procedure, private :: get_i32, get_i64, get_r32, get_r64, get_bool, get_string, get_datetime, get_duration
+        generic :: get => get_i32, get_i64, get_r32, get_r64, get_bool, get_string, get_datetime, get_duration
         procedure, private :: write => write_column
         generic :: write(formatted) => write
     end type
@@ -60,7 +66,7 @@ module column_mod
     interface column_t
         !! Create a column from an array: `column_t(data, name, valid)`. Rows where `valid`
         !! is false are null. Trailing blanks are removed from character data.
-        module procedure new_i32, new_i64, new_r32, new_r64, new_bool, new_string
+        module procedure new_i32, new_i64, new_r32, new_r64, new_bool, new_string, new_datetime, new_duration
     end interface
 
   contains
@@ -76,8 +82,17 @@ module column_mod
         case (DT_REAL64);  name = 'real64'
         case (DT_LOGICAL); name = 'logical'
         case (DT_STRING);  name = 'string'
+        case (DT_DATE);     name = 'date'
+        case (DT_DATETIME); name = 'datetime'
+        case (DT_DURATION); name = 'duration'
         case default;      name = 'none'
         end select
+    end function
+
+    pure logical function is_time(dtype)
+        !! Is it a date or a datetime? A duration isn't
+        integer, intent(in) :: dtype
+        is_time = dtype == DT_DATE .or. dtype == DT_DATETIME
     end function
 
     ! ---- Constructors ----
@@ -168,6 +183,62 @@ module column_mod
         self = string_column(offsets, chars, name, valid)
     end function
 
+    function new_datetime(data, name, valid) result(self)
+        type(datetime_t), intent(in) :: data(:)
+        character(*), intent(in), optional :: name
+        logical, intent(in), optional :: valid(:)
+        type(column_t) :: self
+        logical :: wanted
+        integer :: i
+
+        allocate(self%i64(size(data)))
+        do i = 1, size(data)
+            wanted = .true.
+            if (present(valid)) then
+                if (size(valid) == size(data)) wanted = valid(i)
+            end if
+            self%i64(i) = 0
+            if (.not. wanted) cycle
+            if (.not. is_real_datetime(data(i))) error stop 'grizzly: a datetime_t has a date or time that does not exist'
+            self%i64(i) = to_microseconds(data(i))
+        end do
+        call init_column(self, DT_DATETIME, size(data), name, valid)
+    end function
+
+    function new_duration(data, name, valid) result(self)
+        type(duration_t), intent(in) :: data(:)
+        character(*), intent(in), optional :: name
+        logical, intent(in), optional :: valid(:)
+        type(column_t) :: self
+        integer :: i
+
+        allocate(self%i64(size(data)))
+        do i = 1, size(data)
+            self%i64(i) = 0
+            if (is_real_duration(data(i))) then
+                self%i64(i) = to_microseconds(data(i))
+                cycle
+            end if
+            if (present(valid)) then
+                if (size(valid) == size(data)) then
+                    if (.not. valid(i)) cycle
+                end if
+            end if
+            error stop 'grizzly: a duration_t is too long'
+        end do
+        call init_column(self, DT_DURATION, size(data), name, valid)
+    end function
+
+    function duration_column(x, name, valid) result(self)
+        !! Create a duration column from microseconds, rounding to the nearest
+        real(real64), intent(in) :: x(:)
+        character(*), intent(in) :: name
+        logical, intent(in) :: valid(:)
+        type(column_t) :: self
+        self%i64 = nint(x, int64)
+        call init_column(self, DT_DURATION, size(x), name, valid)
+    end function
+
     function string_column(offsets, chars, name, valid) result(self)
         !! Create a string column by taking ownership of ready-made Arrow buffers. Null
         !! rows must already be empty
@@ -211,8 +282,8 @@ module column_mod
         end do
         !$omp end parallel do
         select case (self%dtype)
-        case (DT_INT32);   where (.not. valid) self%i32 = 0
-        case (DT_INT64);   where (.not. valid) self%i64 = 0
+        case (DT_INT32, DT_DATE);   where (.not. valid) self%i32 = 0
+        case (DT_INT64, DT_DATETIME, DT_DURATION); where (.not. valid) self%i64 = 0
         case (DT_REAL32);  where (.not. valid) self%r32 = 0
         case (DT_REAL64);  where (.not. valid) self%r64 = 0
         case (DT_LOGICAL); where (.not. valid) self%bool = .false.
@@ -252,13 +323,37 @@ module column_mod
         end if
     end function
 
+    subroutine unpack_valid(column, skip, nrows, valid)
+        !! The validity bitmap for the nrows rows that come after the first `skip`, as 1 or 0
+        type(column_t), intent(in) :: column
+        integer, intent(in) :: skip, nrows
+        integer(int8), allocatable, intent(out) :: valid(:)
+        integer :: i, k, done
+        integer(int8), parameter :: BITS(8, 0:255) = &
+            reshape([(ibits(i / 8, mod(i, 8), 1), i = 0, 2047)], [8, 256])
+            !! The bits in each possible byte, to unpack 8 rows at a time
+
+        allocate(valid(nrows))
+        done = 0
+        if (mod(skip, 8) == 0) then
+            do k = 1, nrows / 8
+                valid(8*k-7:8*k) = BITS(:, iand(int(column%validity(skip/8 + k)), 255))
+            end do
+            done = nrows / 8 * 8
+        end if
+        do i = done + 1, nrows
+            valid(i) = ibits(column%validity((skip + i - 1) / 8 + 1), mod(skip + i - 1, 8), 1)
+        end do
+    end subroutine
+
     ! ---- Selecting rows ----
 
-    function take(self, rows) result(out)
-        !! New column made of the given rows, in the given order
+    subroutine take(self, rows, out)
+        !! Make a column of the given rows, in the given order. This isn't a function because
+        !! assigning the result of one to something makes a second copy, using only one thread
         class(column_t), intent(in) :: self
         integer, intent(in) :: rows(:)
-        type(column_t) :: out
+        type(column_t), intent(out) :: out
         integer(int8) :: bits
         integer :: i, n, nt, byte, null_count
 
@@ -268,14 +363,14 @@ module column_mod
         out%dtype = self%dtype
         out%nrows = n
         select case (self%dtype)
-        case (DT_INT32)
+        case (DT_INT32, DT_DATE)
             allocate(out%i32(n))
             !$omp parallel do num_threads(nt)
             do i = 1, n
                 out%i32(i) = self%i32(rows(i))
             end do
             !$omp end parallel do
-        case (DT_INT64)
+        case (DT_INT64, DT_DATETIME, DT_DURATION)
             allocate(out%i64(n))
             !$omp parallel do num_threads(nt)
             do i = 1, n
@@ -326,10 +421,10 @@ module column_mod
         !$omp end parallel do
         out%null_count = null_count
         if (null_count == 0) deallocate(out%validity)
-    end function
+    end subroutine
 
     subroutine take_strings(self, rows, nt, out)
-        !! The part of take that copies strings, with nt threads
+        !! The part of take and take_or_null that copies strings, with nt threads
         class(column_t), intent(in) :: self
         integer, intent(in) :: rows(:), nt
         type(column_t), intent(inout) :: out
@@ -345,7 +440,7 @@ module column_mod
         do k = 1, nt
             n = 0
             do i = block_start(size(rows), nt, k), block_start(size(rows), nt, k + 1) - 1
-                n = n + self%offsets(rows(i)+1) - self%offsets(rows(i))
+                if (rows(i) > 0) n = n + self%offsets(rows(i)+1) - self%offsets(rows(i))
                 out%offsets(i+1) = n
             end do
             before(k+1) = n
@@ -361,9 +456,207 @@ module column_mod
             do i = block_start(size(rows), nt, k), block_start(size(rows), nt, k + 1) - 1
                 m = before(k) + out%offsets(i+1)
                 out%offsets(i+1) = m
-                out%chars(n+1:m) = self%chars(self%offsets(rows(i))+1:self%offsets(rows(i)+1))
+                if (m > n) out%chars(n+1:m) = self%chars(self%offsets(rows(i))+1:self%offsets(rows(i)+1))
                 n = m
             end do
+        end do
+        !$omp end parallel do
+    end subroutine
+
+    subroutine take_or_null(self, rows, out)
+        !! As take, but null where the row is 0
+        class(column_t), intent(in) :: self
+        integer, intent(in) :: rows(:)
+        type(column_t), intent(out) :: out
+        integer :: bits, byte, i, k, n, nt, null_count
+        logical :: has_nulls
+
+        n = size(rows)
+        nt = threads_for(n)
+        out%name = self%name
+        out%dtype = self%dtype
+        out%nrows = n
+        ! Reading a row and then not using it is faster than a branch that the CPU can't
+        ! predict. But if there aren't any rows, there's nothing to read
+        select case (self%dtype)
+        case (DT_INT32, DT_DATE)
+            allocate(out%i32(n))
+            !$omp parallel do num_threads(nt)
+            do i = 1, n
+                if (self%nrows == 0) then
+                    out%i32(i) = 0
+                else
+                    out%i32(i) = merge(self%i32(max(rows(i), 1)), 0_int32, rows(i) > 0)
+                end if
+            end do
+            !$omp end parallel do
+        case (DT_INT64, DT_DATETIME, DT_DURATION)
+            allocate(out%i64(n))
+            !$omp parallel do num_threads(nt)
+            do i = 1, n
+                if (self%nrows == 0) then
+                    out%i64(i) = 0
+                else
+                    out%i64(i) = merge(self%i64(max(rows(i), 1)), 0_int64, rows(i) > 0)
+                end if
+            end do
+            !$omp end parallel do
+        case (DT_REAL32)
+            allocate(out%r32(n))
+            !$omp parallel do num_threads(nt)
+            do i = 1, n
+                if (self%nrows == 0) then
+                    out%r32(i) = 0
+                else
+                    out%r32(i) = merge(self%r32(max(rows(i), 1)), 0.0_real32, rows(i) > 0)
+                end if
+            end do
+            !$omp end parallel do
+        case (DT_REAL64)
+            allocate(out%r64(n))
+            !$omp parallel do num_threads(nt)
+            do i = 1, n
+                if (self%nrows == 0) then
+                    out%r64(i) = 0
+                else
+                    out%r64(i) = merge(self%r64(max(rows(i), 1)), 0.0_real64, rows(i) > 0)
+                end if
+            end do
+            !$omp end parallel do
+        case (DT_LOGICAL)
+            allocate(out%bool(n))
+            !$omp parallel do num_threads(nt)
+            do i = 1, n
+                out%bool(i) = .false.
+                if (rows(i) > 0) out%bool(i) = self%bool(rows(i))
+            end do
+            !$omp end parallel do
+        case (DT_STRING)
+            call take_strings(self, rows, nt, out)
+        end select
+
+        has_nulls = self%null_count > 0
+        allocate(out%validity((n + 7) / 8))
+        null_count = 0
+        !$omp parallel do private(i, k, bits) reduction(+: null_count) num_threads(nt)
+        do byte = 1, size(out%validity)
+            bits = 0
+            do i = 8*byte - 7, min(8*byte, n)
+                k = merge(1, 0, rows(i) > 0)
+                if (has_nulls) k = iand(k, ibits(int(self%validity((max(rows(i), 1) - 1) / 8 + 1)), &
+                                                 mod(max(rows(i), 1) - 1, 8), 1))
+                bits = ior(bits, ishft(k, i - 8*byte + 7))
+            end do
+            out%validity(byte) = to_int8(bits)
+            null_count = null_count + min(8, n - 8*byte + 8) - popcnt(bits)
+        end do
+        !$omp end parallel do
+        out%null_count = null_count
+        if (null_count == 0) deallocate(out%validity)
+    end subroutine
+
+    subroutine copy_column(from, to)
+        !! As to = from, but using threads
+        type(column_t), intent(in) :: from
+        type(column_t), intent(inout) :: to
+        integer(int64) :: first, last
+        integer :: k, nt
+
+        nt = threads_for(from%nrows)
+        if (nt == 1) then
+            to = from
+            return
+        end if
+        to%name = from%name
+        to%dtype = from%dtype
+        to%nrows = from%nrows
+        to%null_count = from%null_count
+        if (allocated(from%validity)) to%validity = from%validity
+        if (allocated(from%i32)) allocate(to%i32(from%nrows))
+        if (allocated(from%i64)) allocate(to%i64(from%nrows))
+        if (allocated(from%r32)) allocate(to%r32(from%nrows))
+        if (allocated(from%r64)) allocate(to%r64(from%nrows))
+        if (allocated(from%bool)) allocate(to%bool(from%nrows))
+        if (allocated(from%offsets)) then
+            allocate(to%offsets(from%nrows + 1))
+            allocate(character(len=from%offsets(from%nrows+1)) :: to%chars)
+            to%offsets(1) = 0
+        end if
+        !$omp parallel do private(first, last) num_threads(nt)
+        do k = 1, nt
+            associate (a => block_start(from%nrows, nt, k), z => block_start(from%nrows, nt, k + 1) - 1)
+                select case (from%dtype)
+                case (DT_INT32, DT_DATE); to%i32(a:z) = from%i32(a:z)
+                case (DT_INT64, DT_DATETIME, DT_DURATION); to%i64(a:z) = from%i64(a:z)
+                case (DT_REAL32);  to%r32(a:z) = from%r32(a:z)
+                case (DT_REAL64);  to%r64(a:z) = from%r64(a:z)
+                case (DT_LOGICAL); to%bool(a:z) = from%bool(a:z)
+                case (DT_STRING)
+                    to%offsets(a+1:z+1) = from%offsets(a+1:z+1)
+                    first = from%offsets(a) + 1
+                    last = from%offsets(z+1)
+                    to%chars(first:last) = from%chars(first:last)
+                end select
+            end associate
+        end do
+        !$omp end parallel do
+    end subroutine
+
+    ! ---- Joining columns ----
+
+    subroutine append_validity(from, n, row, validity)
+        !! Copy the validity bitmap for n rows to the bits after the first `row`, which must
+        !! be zero. `from` isn't allocated if there are no nulls
+        integer(int8), allocatable, intent(in) :: from(:)
+        integer, intent(in) :: n, row
+        integer(int8), intent(inout) :: validity(:)
+        integer :: i, byte, shift, bits, rest
+
+        shift = mod(row, 8)
+        do i = 1, (n + 7) / 8
+            rest = min(8, n - 8 * (i - 1))
+            bits = ishft(1, rest) - 1
+            if (allocated(from)) bits = iand(bits, int(from(i)))
+            bits = ishft(bits, shift)
+            byte = row / 8 + i
+            validity(byte) = ior(validity(byte), to_int8(iand(bits, 255)))
+            if (bits > 255) validity(byte+1) = ior(validity(byte+1), to_int8(ishft(bits, -8)))
+        end do
+    end subroutine
+
+    pure integer(int8) function to_int8(bits)
+        !! The int8 with the same bits as a number from 0 to 255
+        integer, intent(in) :: bits
+        to_int8 = int(merge(bits - 256, bits, bits > 127), int8)
+    end function
+
+    subroutine stack_column(part, row, char, column)
+        !! Copy the values of a column to another that's already allocated, after the first
+        !! `row` rows and `char` characters
+        type(column_t), intent(in) :: part
+        integer, intent(in) :: row
+        integer(int64), intent(in) :: char
+        type(column_t), intent(inout) :: column
+        integer(int64) :: first, last
+        integer :: k, nt
+
+        nt = threads_for(part%nrows)
+        !$omp parallel do private(first, last) num_threads(nt) if(nt > 1)
+        do k = 1, nt
+            associate (a => block_start(part%nrows, nt, k), z => block_start(part%nrows, nt, k + 1) - 1)
+                select case (part%dtype)
+                case (DT_INT32, DT_DATE); column%i32(row+a:row+z) = part%i32(a:z)
+                case (DT_INT64, DT_DATETIME, DT_DURATION); column%i64(row+a:row+z) = part%i64(a:z)
+                case (DT_REAL32);  column%r32(row+a:row+z) = part%r32(a:z)
+                case (DT_REAL64);  column%r64(row+a:row+z) = part%r64(a:z)
+                case (DT_LOGICAL); column%bool(row+a:row+z) = part%bool(a:z)
+                case (DT_STRING)
+                    column%offsets(row+a+1:row+z+1) = part%offsets(a+1:z+1) + char
+                    first = part%offsets(a) + 1
+                    last = part%offsets(z+1)
+                    column%chars(char+first:char+last) = part%chars(first:last)
+                end select
+            end associate
         end do
         !$omp end parallel do
     end subroutine
@@ -531,11 +824,15 @@ module column_mod
         integer :: i
 
         call clear_error(stat)
-        if (self%dtype /= DT_STRING) then
+        if (self%dtype /= DT_STRING .and. .not. is_time(self%dtype) .and. self%dtype /= DT_DURATION) then
             call bad_type(self, 'character', stat, errmsg)
             return
         end if
         if (.not. nulls_ok(self, valid, stat, errmsg)) return
+        if (self%dtype /= DT_STRING) then
+            call time_strings(self, x)
+            return
+        end if
         longest = 0
         do i = 1, self%nrows
             longest = max(longest, self%offsets(i+1) - self%offsets(i))
@@ -543,6 +840,76 @@ module column_mod
         allocate(character(len=longest) :: x(self%nrows))
         do i = 1, self%nrows
             x(i) = self%chars(self%offsets(i)+1:self%offsets(i+1))
+        end do
+    end subroutine
+
+    subroutine time_strings(self, x)
+        !! Dates, datetimes or durations as text, all with the length of the longest. Nulls are blank
+        class(column_t), intent(in) :: self
+        character(:), allocatable, intent(out) :: x(:)
+        character(TIME_LEN), allocatable :: s(:)
+        integer :: i, n, longest
+
+        allocate(s(self%nrows))
+        longest = 0
+        do i = 1, self%nrows
+            s(i) = ''
+            if (.not. self%is_valid(i)) cycle
+            select case (self%dtype)
+            case (DT_DATE);     call format_date(int(self%i32(i), int64), s(i), n)
+            case (DT_DATETIME); call format_datetime(self%i64(i), s(i), n)
+            case (DT_DURATION); call format_duration(self%i64(i), s(i), n)
+            end select
+            longest = max(longest, n)
+        end do
+        allocate(character(len=longest) :: x(self%nrows))
+        do i = 1, self%nrows
+            x(i) = s(i)(:longest)
+        end do
+    end subroutine
+
+    subroutine get_datetime(self, x, valid, stat, errmsg)
+        !! Dates have a time of midnight
+        class(column_t), intent(in) :: self
+        type(datetime_t), allocatable, intent(out) :: x(:)
+        logical, allocatable, intent(out), optional :: valid(:)
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        integer :: i
+
+        call clear_error(stat)
+        if (.not. is_time(self%dtype)) then
+            call bad_type(self, 'datetime_t', stat, errmsg)
+            return
+        end if
+        if (.not. nulls_ok(self, valid, stat, errmsg)) return
+        allocate(x(self%nrows))
+        do i = 1, self%nrows
+            if (self%dtype == DT_DATE) then
+                x(i) = from_microseconds(self%i32(i) * ONE_DAY)
+            else
+                x(i) = from_microseconds(self%i64(i))
+            end if
+        end do
+    end subroutine
+
+    subroutine get_duration(self, x, valid, stat, errmsg)
+        class(column_t), intent(in) :: self
+        type(duration_t), allocatable, intent(out) :: x(:)
+        logical, allocatable, intent(out), optional :: valid(:)
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        integer :: i
+
+        call clear_error(stat)
+        if (self%dtype /= DT_DURATION) then
+            call bad_type(self, 'duration_t', stat, errmsg)
+            return
+        end if
+        if (.not. nulls_ok(self, valid, stat, errmsg)) return
+        allocate(x(self%nrows))
+        do i = 1, self%nrows
+            x(i) = duration_from(self%i64(i))
         end do
     end subroutine
 
@@ -554,6 +921,7 @@ module column_mod
         integer, intent(in) :: i
         character(:), allocatable :: s
         character(40) :: tmp
+        integer :: n
 
         if (.not. self%is_valid(i)) then
             s = 'null'
@@ -566,6 +934,9 @@ module column_mod
         case (DT_REAL32);  write(tmp, '(g0.6)') self%r32(i)
         case (DT_REAL64);  write(tmp, '(g0.6)') self%r64(i)
         case (DT_LOGICAL); tmp = merge('true ', 'false', self%bool(i))
+        case (DT_DATE);     call format_date(int(self%i32(i), int64), tmp, n)
+        case (DT_DATETIME); call format_datetime(self%i64(i), tmp, n)
+        case (DT_DURATION); call format_duration(self%i64(i), tmp, n)
         case (DT_STRING)
             s = self%chars(self%offsets(i)+1:self%offsets(i+1))
             return

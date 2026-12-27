@@ -6,7 +6,7 @@ module helpers
     implicit none
     private
 
-    public :: check, example, ids, same, from_csv, write_csv, delete_csv
+    public :: check, identical, example, ids, same, from_csv, write_csv, delete_csv
 
     character(*), parameter, public :: LF = achar(10), CRLF = achar(13)//achar(10)
     character(*), parameter, public :: CSV_FILE = 'grizzly_test.csv'
@@ -40,6 +40,28 @@ module helpers
         type(DataFrame), intent(in) :: df
         integer, allocatable :: x(:)
         call df%get('id', x)
+    end function
+
+    logical function identical(a, b)
+        !! Do two dataframes have exactly the same data?
+        type(DataFrame), intent(in) :: a, b
+        integer :: j
+        identical = a%ncols == b%ncols .and. a%nrows == b%nrows
+        if (.not. identical) return
+        do j = 1, a%ncols
+            associate (p => a%columns(j), q => b%columns(j))
+                identical = identical .and. p%dtype == q%dtype .and. p%name == q%name .and. p%null_count == q%null_count
+                if (.not. identical) return
+                if (allocated(p%i32)) identical = all(p%i32 == q%i32)
+                if (allocated(p%i64)) identical = all(p%i64 == q%i64)
+                if (allocated(p%r32)) identical = all(p%r32 == q%r32)
+                if (allocated(p%bool)) identical = all(p%bool .eqv. q%bool)
+                if (allocated(p%r64)) identical = all(p%r64 == q%r64 .or. (p%r64 /= p%r64 .and. q%r64 /= q%r64))
+                if (allocated(p%offsets)) identical = all(p%offsets == q%offsets) .and. p%chars == q%chars
+                if (allocated(p%validity) .and. identical) identical = all(p%validity == q%validity)
+            end associate
+            if (.not. identical) return
+        end do
     end function
 
     logical function same(x, y)

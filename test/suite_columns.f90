@@ -4,7 +4,7 @@ module suite_columns
     use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
     use testdrive, only: error_type, new_unittest, unittest_type
     use grizzly
-    use helpers, only: check, example, same
+    use helpers, only: check, example, from_csv, identical, ids, same, LF
     implicit none
     private
     public :: collect_columns
@@ -20,7 +20,12 @@ module suite_columns
             new_unittest('get_errors', test_get_errors), &
             new_unittest('view', test_view), &
             new_unittest('print', test_print), &
-            new_unittest('dataframe_errors', test_dataframe_errors)]
+            new_unittest('dataframe_errors', test_dataframe_errors), &
+            new_unittest('names', test_names), &
+            new_unittest('in_place', test_in_place), &
+            new_unittest('copies', test_copies), &
+            new_unittest('drop_nulls', test_drop_nulls), &
+            new_unittest('concat', test_concat)]
     end subroutine
 
     subroutine test_columns(error)
@@ -42,10 +47,10 @@ module suite_columns
         call check(error, .not. allocated(c%validity), 'no bitmap without nulls')
 
         c = column_t(['a  ', 'bcd', '   ', 'ef '], 'x', valid=[.true., .true., .true., .false.])
-        t = c%take([4, 2, 2])
+        call c%take([4, 2, 2], t)
         call check(error, t%chars == 'bcdbcd' .and. all(t%offsets == [0, 0, 3, 6]), 'take strings')
         call check(error, .not. t%is_valid(1) .and. t%is_valid(2), 'take nulls')
-        t = c%take([integer ::])
+        call c%take([integer ::], t)
         call check(error, t%nrows == 0 .and. len(t%chars) == 0, 'take nothing')
     end subroutine
 
@@ -144,6 +149,300 @@ module suite_columns
         call check(error, stat /= 0, 'duplicate names')
         df = DataFrame([column_t ::], stat)
         call check(error, stat /= 0, 'no columns')
+    end subroutine
+
+    subroutine test_names(error)
+        !! names, drop and rename
+        type(error_type), allocatable, intent(out) :: error
+        type(DataFrame) :: df, out, none
+        character(:), allocatable :: names(:)
+        character(200) :: msg
+        integer :: stat
+
+        df = example()
+        names = df%names()
+        call check(error, size(names) == 4 .and. len(names) == 5, 'size of names')
+        call check(error, all(names == ['id   ', 'flow ', 'river', 'tidal']), 'names')
+        call check(error, size(none%names()) == 0, 'names of an empty dataframe')
+
+        call check(error, identical(df%drop('flow, tidal'), df%select('id,river')), 'drop a list')
+        call check(error, identical(df%drop(['flow ', 'tidal']), df%select('id,river')), 'drop an array')
+        out = df%drop('x', stat, msg)
+        call check(error, stat /= 0 .and. index(msg, '"x"') > 0, 'drop a missing column')
+        out = df%drop(df%names(), stat, msg);   call check(error, stat /= 0, 'drop every column')
+        out = df%drop('id', stat, msg);         call check(error, stat == 0, 'stat is zero if it works')
+
+        out = df%rename('flow', 'discharge')
+        call check(error, out%column_index('discharge') == 2 .and. out%column_index('flow') == 0, 'rename')
+        call check(error, df%column_index('flow') == 2, 'the original is unchanged')
+        call check(error, identical(out%rename('discharge', 'flow'), df), 'rename keeps the data')
+        out = df%rename(['id  ', 'flow'], ['flow', 'id  '])
+        call check(error, out%column_index('flow') == 1 .and. out%column_index('id') == 2, 'swap names')
+        out = df%rename('x', 'y', stat, msg);       call check(error, stat /= 0, 'rename a missing column')
+        out = df%rename('id', 'flow', stat, msg);   call check(error, stat /= 0, 'rename to an existing name')
+        out = df%rename('id', ' ', stat, msg);      call check(error, stat /= 0, 'rename to nothing')
+        out = df%rename(['id', 'id'], ['a', 'b'], stat, msg)
+        call check(error, stat /= 0, 'rename twice')
+        out = df%rename(['id'], ['a', 'b'], stat, msg)
+        call check(error, stat /= 0, 'rename with too many names')
+    end subroutine
+
+    subroutine test_in_place(error)
+        !! add_columns, keep_columns, drop_columns and rename_columns should give the same as the
+        !! functions that make a copy, and change nothing if there's an error
+        type(error_type), allocatable, intent(out) :: error
+        type(DataFrame) :: df, none
+        type(DataFrame), target :: large
+        type(expr_t) :: new(2)
+        type(column_t) :: columns(2), blank(1)
+        integer, parameter :: N = 100000
+        integer, pointer :: before(:), after(:)
+        integer :: i, stat(12)
+
+        new = [col('id') * 2 .as. 'double', col('flow') + 1 .as. 'flow']      ! One replaces a column
+        df = example()
+        call df%add_columns(new)
+        call check(error, identical(df, reshaped(new)) .and. all(df%shape == [4, 5]), 'add expressions')
+        columns(1) = column_t(['a', 'b', 'c', 'd'], 'river')
+        columns(2) = column_t([1, 2, 3, 4], 'n', valid=[.true., .false., .true., .true.])
+        df = example()
+        call df%add_columns(columns)
+        call check(error, identical(df, with_these(columns)), 'add columns')
+        call check(error, columns(1)%name == 'river' .and. columns(1)%nrows == 4, 'the new columns are copied')
+        call none%add_columns(columns)
+        call check(error, identical(none, DataFrame(columns)), 'add columns to an empty dataframe')
+
+        df = example()
+        call df%keep_columns('tidal,id')
+        call check(error, identical(df, selected('tidal,id')) .and. all(df%shape == [4, 2]), 'keep a list')
+        df = example()
+        call df%keep_columns(['flow ', 'river'])
+        call check(error, identical(df, selected('flow,river')), 'keep an array')
+        df = example()
+        call df%drop_columns('flow, tidal')
+        call check(error, identical(df, selected('id,river')), 'drop a list')
+        df = example()
+        call df%drop_columns(['river'])
+        call check(error, identical(df, selected('id,flow,tidal')), 'drop an array')
+        call df%rename_columns('id', 'number')
+        call check(error, df%column_index('number') == 1 .and. df%column_index('id') == 0, 'rename')
+        call df%rename_columns(['number', 'flow  '], ['flow  ', 'number'])
+        call check(error, df%column_index('flow') == 1 .and. df%column_index('number') == 2, 'swap names')
+
+        df = example()
+        stat = 0
+        call df%add_columns([col('id') .as. 'a', col('nope') .as. 'b'], stat(1))
+        call df%add_columns([col('id') + 1], stat(2))
+        call df%add_columns([column_t([1, 2], 'short')], stat(3))
+        call df%add_columns(blank, stat(4))
+        call df%keep_columns('id,nope', stat(5))
+        call df%keep_columns('id,id', stat(6))
+        call df%drop_columns('nope', stat(7))
+        call df%drop_columns(df%names(), stat(8))
+        call df%rename_columns('nope', 'a', stat(9))
+        call df%rename_columns('id', 'flow', stat(10))
+        call df%rename_columns(['id   ', 'river'], ['a', 'a'], stat(11))
+        call df%rename_columns('id', ' ', stat(12))
+        call check(error, all(stat /= 0), 'errors')
+        call check(error, identical(df, example()), 'nothing changes if there is an error')
+        call df%drop_columns('id', stat(1))
+        call check(error, stat(1) == 0, 'stat is zero if it works')
+
+        blank(1) = column_t([(i, i=1,N)], 'id')
+        large = DataFrame(blank)
+        call large%view('id', before)
+        call large%add_columns([col('id') * 2 .as. 'double'])
+        call large%rename_columns('id', 'number')
+        call large%drop_columns('double')
+        call large%view('number', after)
+        call check(error, associated(before, after), 'the data stays where it is')
+
+      contains
+
+        function reshaped(new) result(out)
+            type(expr_t), intent(in) :: new(:)
+            type(DataFrame) :: out
+            out = example()
+            out = out%with_columns(new)
+        end function
+
+        function with_these(new) result(out)
+            type(column_t), intent(in) :: new(:)
+            type(DataFrame) :: out
+            out = example()
+            out = out%with_columns(new)
+        end function
+
+        function selected(names) result(out)
+            character(*), intent(in) :: names
+            type(DataFrame) :: out
+            out = example()
+            out = out%select(names)
+        end function
+    end subroutine
+
+    subroutine test_copies(error)
+        !! Copies are shared between threads by column or by row, depending on how many there are
+        type(error_type), allocatable, intent(out) :: error
+        integer, parameter :: ROWS(4) = [10, 3000, 60000, 60000], COLS(4) = [70, 70, 70, 3]
+        type(DataFrame) :: df, out
+        type(column_t), allocatable :: columns(:)
+        integer, allocatable :: x(:)
+        character(8), allocatable :: text(:)
+        character(8) :: name
+        integer :: i, j, k
+
+        do k = 1, size(ROWS)
+            x = [(i, i=1,ROWS(k))]
+            allocate(text(ROWS(k)), columns(COLS(k)))
+            do i = 1, ROWS(k)
+                write(text(i), '(i0)') i * 7
+            end do
+            do j = 1, COLS(k)
+                write(name, '(a,i0)') 'c', j
+                select case (mod(j, 3))
+                case (0); columns(j) = column_t(x * j, name)
+                case (1); columns(j) = column_t(real(x, dp) / j, name, valid=mod(x, j + 1) /= 0)
+                case (2); columns(j) = column_t(text, name, valid=mod(x, j + 3) /= 0)
+                end select
+            end do
+            df = DataFrame(columns)
+            do j = 1, COLS(k)
+                call check(error, same_column(df, j, columns(j)), 'DataFrame')
+            end do
+            out = df%with_columns([lit(1) .as. 'new', lit(2) .as. 'c2'])
+            call check(error, out%ncols == COLS(k) + 1, 'with_columns')
+            do j = 1, COLS(k)
+                if (j /= 2) call check(error, same_column(out, j, columns(j)), 'with_columns')
+            end do
+            out = df%drop('c1')
+            do j = 2, COLS(k)
+                call check(error, same_column(out, j - 1, columns(j)), 'drop')
+            end do
+            out = concat([df, df])
+            call check(error, out%nrows == 2 * ROWS(k), 'concat')
+            call check(error, identical(out%filter([(i <= ROWS(k), i=1,2*ROWS(k))]), df), 'concat, first half')
+            call check(error, identical(out%filter([(i > ROWS(k), i=1,2*ROWS(k))]), df), 'concat, second half')
+            deallocate(text, columns)
+        end do
+
+      contains
+
+        logical function same_column(df, j, column)
+            type(DataFrame), intent(in) :: df
+            integer, intent(in) :: j
+            type(column_t), intent(in) :: column
+            type(DataFrame) :: a, b
+            allocate(a%columns(1), b%columns(1))
+            a%columns(1) = df%columns(j)
+            b%columns(1) = column
+            a%ncols = 1
+            b%ncols = 1
+            same_column = identical(a, b)
+        end function
+    end subroutine
+
+    subroutine test_drop_nulls(error)
+        type(error_type), allocatable, intent(out) :: error
+        type(DataFrame) :: df, out, none
+        type(column_t) :: columns(3)
+        integer, parameter :: N = 200000
+        integer, allocatable :: x(:)
+        logical, allocatable :: a(:), b(:)
+        character(200) :: msg
+        integer :: i, stat
+
+        df = from_csv('id,a,b'//LF//'1,2,x'//LF//'2,,y'//LF//'3,4,'//LF//'4,,'//LF)
+        call check(error, same(ids(df%drop_nulls()), [1]), 'any column')
+        call check(error, same(ids(df%drop_nulls('a')), [1, 3]), 'one column')
+        call check(error, same(ids(df%drop_nulls('a,b')), [1]), 'a list')
+        call check(error, same(ids(df%drop_nulls(['b', 'a'])), [1]), 'an array')
+        call check(error, same(ids(df%drop_nulls('id')), [1, 2, 3, 4]), 'no nulls to drop')
+        out = df%drop_nulls('x', stat, msg);            call check(error, stat /= 0, 'missing column')
+        out = none%drop_nulls(stat=stat, errmsg=msg);   call check(error, stat /= 0, 'empty dataframe')
+        out = df%drop_nulls(stat=stat, errmsg=msg);     call check(error, stat == 0, 'stat is zero if it works')
+
+        x = [(i, i=1,N)]
+        a = mod(x, 3) /= 0
+        b = mod(x, 7) /= 0
+        columns(1) = column_t(x, 'id')
+        columns(2) = column_t(x, 'a', a)
+        columns(3) = column_t(x, 'b', b)
+        df = DataFrame(columns)
+        call check(error, same(ids(df%drop_nulls()), pack(x, a .and. b)), 'many rows')
+    end subroutine
+
+    subroutine test_concat(error)
+        type(error_type), allocatable, intent(out) :: error
+        type(DataFrame) :: df, out, frames(3), none
+        type(column_t) :: c(1)
+        real(dp), allocatable :: x(:)
+        integer(int64), allocatable :: k(:)
+        character(:), allocatable :: s(:)
+        logical, allocatable :: valid(:)
+        character(200) :: msg
+        integer :: i, stat
+
+        df = example()
+        frames(1) = df%filter(col('id') <= 1)
+        frames(2) = df%filter(col('id') > 1 .and. col('id') < 4)
+        frames(3) = df%filter(col('id') == 4)
+        call check(error, identical(concat(frames), df), 'put the parts back together')
+        call check(error, frames(2)%nrows == 2, 'the parts are unchanged')
+        call check(error, identical(concat(frames(2:2)), frames(2)), 'only one')
+        frames(2) = frames(2)%select('tidal,flow,id,river')
+        call check(error, identical(concat(frames), df), 'columns in a different order')
+        frames(2) = df%filter(col('id') > 100)
+        out = concat(frames)
+        call check(error, same(ids(out), [1, 4]), 'one with no rows')
+
+        ! Different types
+        frames(1) = from_csv('x,s'//LF//'1,'//LF//',')
+        frames(2) = from_csv('x,s'//LF//'2.5,a'//LF)
+        frames(3) = from_csv('x,s'//LF//'3,bc'//LF)
+        out = concat(frames)
+        call out%get('x', x, valid)
+        call check(error, out%columns(1)%dtype == DT_REAL64 .and. all(x([1, 3, 4]) == [1.0_dp, 2.5_dp, 3.0_dp]), &
+                   'integers and reals')
+        call check(error, all(valid .eqv. [.true., .false., .true., .true.]), 'nulls in different types')
+        call out%get('s', s, valid)
+        call check(error, out%columns(2)%dtype == DT_STRING .and. all(s(3:) == ['a ', 'bc']), &
+                   'a column with no values fits strings')
+        call check(error, all(valid .eqv. [.false., .false., .true., .true.]), 'and is still null')
+        c(1) = column_t([1, 2], 'x')
+        frames(1) = DataFrame(c)
+        c(1) = column_t([3_int64], 'x')
+        frames(2) = DataFrame(c)
+        out = concat(frames(:2))
+        call out%get('x', k)
+        call check(error, out%columns(1)%dtype == DT_INT64 .and. all(k == [1, 2, 3]), 'int32 and int64')
+
+        ! Large enough for threads
+        c(1) = column_t([(i, i=1,100001)], 'x', [(mod(i, 5) > 0, i=1,100001)])
+        frames(1) = DataFrame(c)
+        frames(2) = frames(1)
+        out = concat(frames(:2))
+        call out%get('x', k, valid)
+        call check(error, size(k) == 200002 .and. k(100002) == 1 .and. k(200002) == 100001 .and. &
+                   count(.not. valid) == 40000, 'many rows')
+        call check(error, .not. valid(100006), 'nulls not at the start of a byte')
+
+        frames(1) = example()
+        frames(2) = frames(1)%drop('flow')
+        out = concat(frames(:2), stat, msg)
+        call check(error, stat /= 0 .and. index(msg, '"flow"') > 0, 'missing column')
+        frames(2) = frames(1)%rename('flow', 'x')
+        out = concat(frames(:2), stat, msg);    call check(error, stat /= 0, 'different names')
+        frames(2) = frames(1)%with_columns([col('id') .as. 'x'])
+        out = concat(frames(:2), stat, msg)
+        call check(error, stat /= 0 .and. index(msg, '"x"') > 0, 'extra column')
+        frames(2) = frames(1)%with_columns([col('id') .as. 'river'])
+        out = concat(frames(:2), stat, msg)
+        call check(error, stat /= 0 .and. msg == 'column "river" is string in one dataframe and int32 in another', &
+                   'types that do not fit')
+        out = concat(frames(:0), stat, msg);        call check(error, stat /= 0, 'nothing to join')
+        out = concat([none], stat, msg);            call check(error, stat /= 0, 'no columns')
+        out = concat(frames(1:1), stat, msg);       call check(error, stat == 0, 'stat is zero if it works')
     end subroutine
 
 end module

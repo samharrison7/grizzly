@@ -4,16 +4,20 @@ Everything here is available from `use grizzly`.
 
 | Page | Covers |
 |---|---|
-| [](dataframe.md) | Making, filtering, sorting and grouping dataframes, calculating columns, and getting values out |
+| [](dataframe.md) | Making, changing, filtering, stacking, sorting and grouping dataframes, calculating columns, and getting values out |
 | [](expressions.md) | `col`, operators and aggregates such as `mean` |
+| [](dates.md) | Date, datetime and duration columns |
 | [](read-csv.md) | Reading CSV files |
+| [](scan-csv.md) | Working through files that are too large for memory |
 
 ```{toctree}
 :hidden:
 
 dataframe
 expressions
+dates
 read-csv
+scan-csv
 ```
 
 ## Names
@@ -24,7 +28,7 @@ read-csv
 use grizzly, gz_mean => mean
 ```
 
-Fortran's own `sum`, `min`, `max` and `count` still work as usual.
+Fortran's own versions of `sum`, `min`, `max`, `count`, `sqrt`, `exp`, `log`, `log10` and `abs` still work as usual.
 
 ## Errors
 
@@ -42,6 +46,8 @@ An error stops the program with a message. To handle it yourself, pass `stat`, w
 
 ## Threads
 
-`read_csv`, `filter`, `with_columns`, `eval`, `sort` and `group_by` share work between threads, for files over about 0.5 MB and dataframes with at least 50,000 rows. Set the `OMP_NUM_THREADS` environment variable to choose how many. The results are exactly the same.
+`read_csv`, `scan_csv`, `write_csv`, `filter`, `with_columns`, `eval`, `sort`, `group_by`, `aggregate` and `join` share work between threads, for files over about 0.5 MB and dataframes with at least 50,000 rows. Set the `OMP_NUM_THREADS` environment variable to choose how many. The results are exactly the same.
 
 fpm turns threads on for you. With other build systems, compile with `-fopenmp` (`-qopenmp` for ifx).
+
+**Don't call Grizzly from inside your own OpenMP parallel regions if you use gfortran 15.2 or older, or 16.1.** A [bug in those versions](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=125059) makes threads share variables that should be separate, for any type that has its own way of printing, like `DataFrame`. Results could be wrong, or the program could crash. It's fixed in 15.3 and 16.2. Grizzly works around it for its own threads.

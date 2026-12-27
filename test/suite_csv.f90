@@ -131,7 +131,7 @@ module suite_csv
         call check(error, i(1) == huge(i) .and. i(2) == -huge(i) - 1, 'largest integers')
         df = from_csv('i'//LF//'9223372036854775808'//LF)
         call check(error, df%columns(1)%dtype == DT_REAL64, 'integer overflow becomes real')
-        df = from_csv('a,b,c,d,e,f'//LF//'1/2,1-5,1 2,-,2024-01-01,1e'//LF)
+        df = from_csv('a,b,c,d,e,f'//LF//'1/2,1-5,1 2,-,2024-1-1,1e'//LF)
         call check(error, all(df%columns%dtype == DT_STRING), 'not numbers')
     end subroutine
 
@@ -246,7 +246,7 @@ module suite_csv
         df = read_csv(CSV_FILE, real_columns=['nope'], stat=stat, errmsg=msg)
         call check(error, stat /= 0 .and. index(msg, 'nope') > 0, 'real_columns missing column')
         df = read_csv(CSV_FILE, real_columns=['x'], string_columns=['x'], stat=stat, errmsg=msg)
-        call check(error, stat /= 0 .and. index(msg, 'both') > 0, 'column in both lists')
+        call check(error, stat /= 0 .and. index(msg, 'more than one type') > 0, 'column in both lists')
         call write_csv('i,x'//LF//'1,2'//LF//'3,oops'//LF)
         df = read_csv(CSV_FILE, real_columns=['x'], stat=stat, errmsg=msg)
         call check(error, stat /= 0 .and. index(msg, 'row 3, column "x": "oops"') > 0, 'real_columns bad value')

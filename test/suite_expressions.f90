@@ -4,7 +4,7 @@ module suite_expressions
     use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
     use testdrive, only: error_type, new_unittest, unittest_type
     use grizzly
-    use helpers, only: check, example, ids, same
+    use helpers, only: check, identical, example, ids, same
     implicit none
     private
     public :: collect_expressions
@@ -19,10 +19,13 @@ module suite_expressions
             new_unittest('filter_nulls', test_filter_nulls), &
             new_unittest('filter_large', test_filter_large), &
             new_unittest('filter_uncopied', test_filter_uncopied), &
+            new_unittest('filter_columns', test_filter_columns), &
             new_unittest('filter_errors', test_filter_errors), &
             new_unittest('eval', test_eval), &
             new_unittest('with_columns', test_with_columns), &
-            new_unittest('with_arrays', test_with_arrays)]
+            new_unittest('with_arrays', test_with_arrays), &
+            new_unittest('maths', test_maths), &
+            new_unittest('fill_null', test_fill_null)]
     end subroutine
 
     subroutine test_filter(error)
@@ -128,7 +131,7 @@ module suite_expressions
             df = df%filter(col('n') > 50)
             call check(error, df%columns(3)%null_count == count(n > 50 .and. .not. valid), &
                        'filtered nulls, n = '//label)
-            df = df%filter(col('nope') > 1, stat)
+            df = df%filter(col('nope') > 1, stat=stat)
             call check(error, stat /= 0, 'filter missing column, n = '//label)
             deallocate(s)
         end do
@@ -180,6 +183,37 @@ module suite_expressions
         call check(error, same(ids(df%filter(a > 50)), pack(id, a > 50)), 'large mask')
     end subroutine
 
+    subroutine test_filter_columns(error)
+        type(error_type), allocatable, intent(out) :: error
+        type(DataFrame) :: df, out
+        logical :: mask(4)
+        integer :: stat
+        character(200) :: msg
+
+        df = example()
+        mask = [.true., .false., .false., .true.]
+        out = df%filter(col('flow') > 1, columns='river,id')
+        call check(error, identical(out, two(df%filter(col('flow') > 1))), 'the condition can use other columns')
+        out = df%filter(col('flow') > 1, columns=['river', 'id   '])
+        call check(error, identical(out, two(df%filter(col('flow') > 1))), 'an array of names')
+        out = df%filter(mask, columns='river, id')
+        call check(error, identical(out, two(df%filter(mask))), 'with a mask')
+        out = df%filter(mask, ['river', 'id   '])
+        call check(error, identical(out, two(df%filter(mask))), 'with a mask and an array of names')
+        out = df%filter(col('flow') > 1, 'nope', stat, msg)
+        call check(error, stat /= 0 .and. index(msg, 'nope') > 0, 'filter to a missing column')
+        out = df%filter(col('nope') > 1, 'id', stat, msg)
+        call check(error, stat /= 0 .and. index(msg, 'nope') > 0, 'filter by a missing column')
+        out = df%filter([.true.], ['id'], stat, msg); call check(error, stat /= 0, 'mask of the wrong size')
+
+      contains
+        function two(df) result(out)
+            type(DataFrame), intent(in) :: df
+            type(DataFrame) :: out
+            out = df%select('river,id')
+        end function
+    end subroutine
+
     subroutine test_filter_errors(error)
         type(error_type), allocatable, intent(out) :: error
         type(DataFrame) :: df, out
@@ -187,15 +221,15 @@ module suite_expressions
         character(200) :: msg
 
         df = example()
-        out = df%filter(col('nope') > 1, stat, msg)
+        out = df%filter(col('nope') > 1, stat=stat, errmsg=msg)
         call check(error, stat /= 0 .and. msg == 'no column called "nope"', 'filter by a missing column')
-        out = df%filter(col('river') > 1, stat, msg)
+        out = df%filter(col('river') > 1, stat=stat, errmsg=msg)
         call check(error, stat /= 0, 'compare string with integer')
-        out = df%filter(col('id') + 1, stat, msg)
+        out = df%filter(col('id') + 1, stat=stat, errmsg=msg)
         call check(error, stat /= 0, 'not a condition')
-        out = df%filter(col('id') .and. col('tidal'), stat, msg)
+        out = df%filter(col('id') .and. col('tidal'), stat=stat, errmsg=msg)
         call check(error, stat /= 0, '.and. on an integer')
-        out = df%filter([.true.], stat, msg)
+        out = df%filter([.true.], stat=stat, errmsg=msg)
         call check(error, stat /= 0, 'mask is the wrong size')
     end subroutine
 
@@ -323,6 +357,114 @@ module suite_expressions
         blank(1) = df%eval(col('i') + 1)
         out = df%with_columns(blank, stat, msg);            call check(error, stat /= 0, 'column without a name')
         out = df%with_columns(new(2:2), stat, msg);         call check(error, stat == 0, 'stat is zero if it works')
+    end subroutine
+
+    subroutine test_maths(error)
+        type(error_type), allocatable, intent(out) :: error
+        type(DataFrame) :: df, out
+        type(column_t) :: c
+        real(dp), allocatable :: x(:), y(:)
+        integer(int64), allocatable :: k(:)
+        character(200) :: msg
+        integer :: i, stat
+
+        x = [(0.001_dp * i, i=1,10000)]     ! More than one block
+        df = DataFrame([column_t(x, 'x'), column_t([(i - 5000, i=1,10000)], 'i')])
+        c = df%eval(sqrt(col('x')));    call c%get(y);  call check(error, all(y == sqrt(x)), 'sqrt')
+        c = df%eval(exp(col('x')));     call c%get(y);  call check(error, all(close_to(y, exp(x))), 'exp')
+        c = df%eval(log(col('x')));     call c%get(y);  call check(error, all(close_to(y, log(x))), 'log')
+        c = df%eval(log10(col('x')));   call c%get(y);  call check(error, all(close_to(y, log10(x))), 'log10')
+        c = df%eval(abs(-col('x')));    call c%get(y);  call check(error, all(y == x), 'abs of reals')
+        c = df%eval(abs(col('i')));     call c%get(k)
+        call check(error, c%dtype == DT_INT64 .and. all(k == [(abs(i - 5000), i=1,10000)]), 'abs of integers')
+        c = df%eval(col('x') ** 2);     call c%get(y);  call check(error, all(close_to(y, x * x)), 'real ** integer')
+        c = df%eval(col('x') ** 0.5);   call c%get(y);  call check(error, all(close_to(y, sqrt(x))), 'real ** real')
+        c = df%eval(col('x') ** (-1));  call c%get(y);  call check(error, all(close_to(y, 1 / x)), 'negative power')
+        c = df%eval(col('i') ** 2);     call c%get(k)
+        call check(error, c%dtype == DT_INT64 .and. all(k == [((i - 5000)**2, i=1,10000)]), 'integer ** integer')
+        c = df%eval(-col('i') ** 2);    call c%get(k);  call check(error, k(1) == -4999**2, 'precedence')
+        out = DataFrame([column_t([1, 2, 4], 'i')])
+        c = out%eval(col('i') ** (-1)); call c%get(y)
+        call check(error, all(y == [1.0_dp, 0.5_dp, 0.25_dp]), 'an integer to a negative power is real')
+        c = out%eval(2 ** col('i'));    call c%get(y)
+        call check(error, all(close_to(y, [2.0_dp, 4.0_dp, 16.0_dp])), 'a column of powers gives reals')
+        c = out%eval(sqrt(col('i')));   call c%get(y);  call check(error, y(3) == 2, 'sqrt of integers')
+        c = df%eval(sqrt(col('i')));    call c%get(y)
+        call check(error, ieee_is_nan(y(1)) .and. c%null_count == 0, 'sqrt of a negative number')
+        call check(error, abs(-2) == 2 .and. sqrt(4.0) == 2, 'the intrinsics still work')
+
+        df = example()
+        c = df%eval(log(col('flow')) + col('flow') ** 2)
+        call check(error, c%null_count == 1 .and. .not. c%is_valid(3), 'nulls')
+        call check(error, same(ids(df%filter(abs(col('id') - 3) == 1)), [2, 4]), 'in a filter')
+        c = df%eval(sqrt(col('river')), stat, msg)
+        call check(error, stat /= 0 .and. msg == 'cannot use sqrt on string', 'sqrt of strings')
+        c = df%eval(abs(col('tidal')), stat, msg);      call check(error, stat /= 0, 'abs of logicals')
+        c = df%eval(col('river') ** 2, stat, msg);      call check(error, stat /= 0, 'power of strings')
+    end subroutine
+
+    elemental logical function close_to(a, b)
+        real(dp), intent(in) :: a, b
+        close_to = abs(a - b) <= 1e-13_dp * abs(b)
+    end function
+
+    subroutine test_fill_null(error)
+        type(error_type), allocatable, intent(out) :: error
+        type(DataFrame) :: df
+        type(column_t) :: c, columns(2)
+        real(dp), allocatable :: x(:)
+        integer, allocatable :: k(:)
+        integer(int64), allocatable :: long(:)
+        logical, allocatable :: l(:), valid(:)
+        character(:), allocatable :: s(:)
+        character(200) :: msg
+        integer :: i, stat
+
+        df = example()
+        c = df%eval(fill_null(col('flow'), 0));             call c%get(x)
+        call check(error, c%null_count == 0 .and. all(x == [0.5_dp, 1.5_dp, 0.0_dp, 3.5_dp]), 'an integer')
+        c = df%eval(fill_null(col('flow'), -9.5_dp));       call c%get(x)
+        call check(error, x(3) == -9.5_dp, 'a real')
+        c = df%eval(fill_null(col('flow'), col('id')));     call c%get(x)
+        call check(error, x(3) == 3, 'another column')
+        c = df%eval(fill_null(col('flow') * 2, 1) + 1);     call c%get(x)
+        call check(error, all(x == [2, 4, 2, 8]), 'inside a calculation')
+        call check(error, same(ids(df%filter(fill_null(col('flow'), 9) > 3)), [3, 4]), 'in a filter')
+
+        columns(1) = column_t([1, 2, 3], 'i', valid=[.true., .false., .false.])
+        columns(2) = column_t([7, 8, 9], 'j', valid=[.true., .true., .false.])
+        df = DataFrame(columns)
+        c = df%eval(fill_null(col('i'), col('j')));         call c%get(k, valid)
+        call check(error, c%dtype == DT_INT64 .and. all(k == [1, 8, 0]) .and. &
+                   all(valid .eqv. [.true., .true., .false.]), 'a column with nulls')
+        c = df%eval(fill_null(fill_null(col('i'), col('j')), 5)); call c%get(k)
+        call check(error, all(k == [1, 8, 5]), 'one after another')
+        columns(1) = column_t([.true., .false.], 'l', valid=[.true., .false.])
+        columns(2) = column_t(['ab ', 'cde'], 's', valid=[.false., .true.])
+        df = DataFrame(columns)
+        c = df%eval(fill_null(col('l'), .true.));           call c%get(l);  call check(error, all(l), 'logical')
+        c = df%eval(fill_null(col('s'), 'none '));          call c%get(s)
+        call check(error, all(s == ['none', 'cde ']) .and. c%chars == 'nonecde', 'strings')
+        df = df%with_columns([fill_null(col('s'), 'x') .as. 't'])
+        c = df%eval(fill_null(col('s'), col('t')));         call c%get(s)
+        call check(error, all(s == ['x  ', 'cde']), 'strings from another column')
+        c = df%eval(fill_null(col('s'), col('s')))
+        call check(error, c%null_count == 1 .and. .not. c%is_valid(1), 'strings that are still null')
+        c = df%eval(fill_null(col('t'), 'y'));              call c%get(s)
+        call check(error, all(s == ['x  ', 'cde']), 'no nulls to fill')
+        c = df%eval(fill_null(col('s'), 1), stat, msg);     call check(error, stat /= 0, 'wrong type')
+        c = df%eval(fill_null(col('z'), 'a'), stat, msg);   call check(error, stat /= 0, 'missing column')
+        c = df%eval(fill_null(col('s'), 'a') == 'a', stat, msg)
+        call check(error, stat /= 0 .and. index(msg, 'by itself') > 0, 'strings in a calculation')
+
+        ! Only the last block has nulls, but they must all be real
+        k = [(i, i=1,100000)]
+        columns(1) = column_t(k, 'i', valid=k < 99999)
+        df = DataFrame(columns(1:1))
+        c = df%eval(fill_null(col('i'), 0.5));              call c%get(x)
+        call check(error, all(x(:99998) == k(:99998)) .and. all(x(99999:) == 0.5_dp), 'many rows')
+        c = df%eval(fill_null(col('i'), 7_int64));          call c%get(long)
+        call check(error, all(long(99999:) == 7), 'int64')
     end subroutine
 
 end module

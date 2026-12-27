@@ -4,6 +4,7 @@ module suite_grouping
     use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
     use testdrive, only: error_type, new_unittest, unittest_type
     use grizzly
+    use column_mod, only: string_column
     use helpers, only: check, example
     implicit none
     private
@@ -18,7 +19,13 @@ module suite_grouping
             new_unittest('group_by', test_group_by), &
             new_unittest('group_by_nulls', test_group_by_nulls), &
             new_unittest('group_by_large', test_group_by_large), &
-            new_unittest('group_by_errors', test_group_by_errors)]
+            new_unittest('group_by_errors', test_group_by_errors), &
+            new_unittest('group_by_methods', test_group_by_methods), &
+            new_unittest('group_by_strings', test_group_by_strings), &
+            new_unittest('group_by_many_strings', test_group_by_many_strings), &
+            new_unittest('aggregate', test_aggregate), &
+            new_unittest('aggregate_large', test_aggregate_large), &
+            new_unittest('single_values', test_single_values)]
     end subroutine
 
     subroutine test_group_by(error)
@@ -155,7 +162,364 @@ module suite_grouping
         g = df%group_by('id', [mean(sum(col('flow')))], stat, msg); call check(error, stat /= 0, 'nested aggregates')
         g = df%group_by('id', [mean(col('flow')), mean(col('flow'))], stat, msg)
         call check(error, stat /= 0 .and. index(msg, 'flow_mean') > 0, 'duplicate result names')
-        g = df%filter(mean(col('flow')) > 1, stat, msg);         call check(error, stat /= 0, 'aggregate in filter')
+        g = df%filter(mean(col('flow')) > 1, stat=stat, errmsg=msg);         call check(error, stat /= 0, 'aggregate in filter')
+    end subroutine
+
+    subroutine test_group_by_methods(error)
+        !! Rows are divided up in different ways, depending on how many there are, how many groups
+        !! and the types of the keys. Compare them all to adding up in a simple loop
+        type(error_type), allocatable, intent(out) :: error
+        integer, parameter :: n = 150000, distinct(5) = [1, 7, 5000, 60000, 1000000]
+        type(DataFrame) :: df, g
+        integer(int64), allocatable :: key(:), other(:)
+        real(dp), allocatable :: x(:), r(:)
+        logical, allocatable :: has_key(:), has_x(:)
+        character(20), allocatable :: text(:)
+        character(40) :: label
+        integer :: i, k, kind
+
+        allocate(key(n), other(n), x(n), r(n), has_key(n), has_x(n), text(n))
+        do k = 1, size(distinct)
+            do i = 1, n
+                key(i) = mod(i * 7919_int64 + i / 3, int(distinct(k), int64)) - distinct(k) / 2
+                other(i) = mod(i, 3)
+                x(i) = mod(i * 31_int64, 1009_int64) - 300
+                has_key(i) = mod(i, 17) /= 0
+                has_x(i) = mod(i, 5) /= 0
+                write(text(i), '(a,i0)') 'a longer key ', key(i)
+                r(i) = key(i) / 8.0_dp
+            end do
+            df = DataFrame([column_t(key, 'i', has_key), column_t(key * 1000000007_int64 * 1000, 'wide', has_key), &
+                            column_t(r, 'r', has_key), column_t(text, 's', has_key), column_t(other, 'o'), &
+                            column_t(x, 'x', has_x), column_t(int(x), 'n')])
+            do kind = 1, 6
+                select case (kind)
+                case (1); g = group('i')
+                case (2); g = group('wide')
+                case (3); g = group('r')
+                case (4); g = group('s')
+                case (5); g = group('o,s')
+                case (6); g = group('wide,o,r,i')
+                end select
+                write(label, '(i0,a,i0)') distinct(k), ' values, keys ', kind
+                call compare(g, kind >= 5, trim(label))
+            end do
+        end do
+
+      contains
+
+        function group(names) result(out)
+            character(*), intent(in) :: names
+            type(DataFrame) :: out
+            out = df%group_by(names, [row_count(), sum(col('x')), count(col('x')), mean(col('x')), min(col('x')), &
+                                      max(col('n')), var(col('x')), median(col('x')), first_value(col('x')), &
+                                      last_value(col('n')), sum(col('n')), min(col('s')), max(-col('x')) .as. 'neg', &
+                                      first_value(col('i')) .as. 'key', first_value(col('o')) .as. 'other'])
+        end function
+
+        subroutine compare(g, both, label)
+            type(DataFrame), intent(in) :: g
+            logical, intent(in) :: both         !! Is o a key as well?
+            character(*), intent(in) :: label
+            integer, allocatable :: number(:,:), rows(:), m(:), big(:), last(:)
+            real(dp), allocatable :: total(:), low(:), high(:), squares(:), low_n(:)
+            integer(int64), allocatable :: total_n(:), n1(:)
+            real(dp), allocatable :: y(:)
+            logical, allocatable :: ok(:)
+            integer :: i, j, ng, o
+
+            allocate(number(minval(key)-1:maxval(key), 0:2), source=0)
+            allocate(rows(n), m(n), last(n), source=0)
+            allocate(big(n), source=-huge(1))
+            allocate(total(n), squares(n), low_n(n), source=0.0_dp)
+            allocate(low(n), source=huge(1.0_dp))
+            allocate(high(n), source=-huge(1.0_dp))
+            allocate(total_n(n), source=0_int64)
+            ng = 0
+            do i = 1, n
+                o = 0
+                if (both) o = int(other(i))
+                j = int(key(i))
+                if (.not. has_key(i)) j = lbound(number, 1)
+                if (number(j, o) == 0) then
+                    ng = ng + 1
+                    number(j, o) = ng
+                end if
+                j = number(j, o)
+                rows(j) = rows(j) + 1
+                last(j) = i
+                total_n(j) = total_n(j) + int(x(i))
+                big(j) = max(big(j), int(x(i)))
+                if (.not. has_x(i)) cycle
+                m(j) = m(j) + 1
+                total(j) = total(j) + x(i)
+                squares(j) = squares(j) + x(i)**2
+                low(j) = min(low(j), x(i))
+                high(j) = max(high(j), -x(i))
+            end do
+            call check(error, g%nrows == ng, 'number of groups, '//label)
+            if (g%nrows /= ng) return
+            ok = m(:ng) > 0
+            call g%get('row_count', n1);  call check(error, all(n1 == rows(:ng)), 'row_count, '//label)
+            call g%get('x_count', n1);    call check(error, all(n1 == m(:ng)), 'count, '//label)
+            call g%get('x_sum', y);       call check(error, all(y == total(:ng)), 'sum, '//label)
+            call g%get('n_sum', n1);      call check(error, all(n1 == total_n(:ng)), 'integer sum, '//label)
+            call g%get('x_mean', y)
+            call check(error, all(abs(y * m(:ng) - total(:ng)) < 1e-6_dp .or. .not. ok), 'mean, '//label)
+            call check(error, all(ieee_is_nan(y) .neqv. ok), 'mean of nothing, '//label)
+            call g%get('x_min', y);       call check(error, all(y == low(:ng) .or. .not. ok), 'min, '//label)
+            call g%get('neg', y);         call check(error, all(y == high(:ng) .or. .not. ok), 'max, '//label)
+            call g%get('n_max', n1);      call check(error, all(n1 == big(:ng)), 'integer max, '//label)
+            call g%get('n_last_value', y); call check(error, all(y == int(x(last(:ng)))), 'last, '//label)
+            call g%get('x_var', y)
+            call check(error, all(ieee_is_nan(y) .eqv. m(:ng) < 2), 'var of one, '//label)
+            ok = m(:ng) > 1
+            squares(:ng) = squares(:ng) - total(:ng)**2 / max(m(:ng), 1)
+            call check(error, all(abs(y * (m(:ng) - 1) - squares(:ng)) <= 1e-9_dp * (1 + squares(:ng)) * 100 .or. &
+                                  .not. ok), 'var, '//label)
+        end subroutine
+
+    end subroutine
+
+    subroutine test_group_by_many_strings(error)
+        !! Grouping by strings must be the same as grouping by the numbers they're made from
+        type(error_type), allocatable, intent(out) :: error
+        integer, parameter :: ROWS = 100000, NGROUPS(3) = [50, 5000, 80000], WIDTHS(3) = [6, 14, 30]
+        type(DataFrame) :: df, by_number, by_string
+        character(30), allocatable :: s(:)
+        logical, allocatable :: valid(:)
+        integer(int64), allocatable :: a(:), b(:)
+        real(dp), allocatable :: x(:), y(:)
+        integer :: i, g, w, nulls
+
+        allocate(s(ROWS))
+        do g = 1, 3
+            do w = 1, 3
+                do i = 1, ROWS
+                    s(i) = text_of(mod(i * 7919_int64, int(NGROUPS(g), int64)), WIDTHS(w))
+                end do
+                do nulls = 0, 1
+                    valid = [(nulls == 0 .or. mod(i, 11) /= 3, i = 1, ROWS)]
+                    df = DataFrame([column_t([(mod(i * 7919_int64, int(NGROUPS(g), int64)), i = 1, ROWS)], 'n', valid), &
+                                    column_t(s, 's', valid), column_t([(real(i, dp), i = 1, ROWS)], 'x')])
+                    by_number = df%group_by('n', [row_count(), sum(col('x')) .as. 'x'])
+                    by_string = df%group_by('s', [row_count(), sum(col('x')) .as. 'x'])
+                    call check(error, by_string%nrows == by_number%nrows, 'number of groups')
+                    if (allocated(error)) return
+                    call by_number%get('row_count', a)
+                    call by_string%get('row_count', b)
+                    call by_number%get('x', x)
+                    call by_string%get('x', y)
+                    call check(error, all(a == b) .and. all(x == y), 'the groups are the same')
+                    if (allocated(error)) return
+                end do
+            end do
+        end do
+
+      contains
+
+        function text_of(number, width) result(text)
+            !! In a function as Flang uses more of the stack each time that a loop writes
+            integer(int64), intent(in) :: number
+            integer, intent(in) :: width
+            character(30) :: text
+            write(text, '(i6.6)') number
+            text = repeat('z', width - 6)//text(:6)
+        end function
+
+    end subroutine
+
+    subroutine test_group_by_strings(error)
+        !! Strings of all lengths, as up to 8 characters are handled differently
+        type(error_type), allocatable, intent(out) :: error
+        type(DataFrame) :: df, g
+        character(:), allocatable :: s(:)
+        integer(int64), allocatable :: n(:), offsets(:)
+        character(:), allocatable :: chars
+        integer :: length
+
+        df = DataFrame([column_t([character(4) :: 'a', 'b', ' ', 'a', 'ab', ' ', 'b'], 's', &
+                                 [.true., .true., .true., .true., .true., .false., .true.])])
+        g = df%group_by('s', [row_count()])
+        call g%get('row_count', n)
+        call check(error, size(n) == 5, 'an empty string is not null')
+        if (size(n) == 5) call check(error, all(n == [2, 2, 1, 1, 1]), 'short strings')
+
+        do length = 1, 20
+            ! These differ in the last character, or only by a trailing blank
+            chars = repeat('x', length)//repeat('x', length-1)//'y'//repeat('x', length)//' '
+            offsets = [0, length, 2*length, 3*length + 1]
+            df = DataFrame([string_column(offsets, chars, 's')])
+            g = df%group_by('s', [row_count()])
+            call g%get('row_count', n)
+            call check(error, size(n) == 2, 'strings with trailing blanks')
+            if (size(n) == 2) call check(error, all(n == [2, 1]), 'rows with trailing blanks')
+            call g%get('s', s)
+            call check(error, s(1) == repeat('x', length), 'the key is right')
+        end do
+    end subroutine
+
+    subroutine test_aggregate(error)
+        type(error_type), allocatable, intent(out) :: error
+        type(DataFrame) :: df, t
+        real(dp), allocatable :: x(:)
+        integer(int64), allocatable :: n(:)
+        integer, allocatable :: i(:)
+        character(:), allocatable :: s(:)
+        logical, allocatable :: valid(:)
+        type(datetime_t), allocatable :: when(:)
+        integer :: stat
+        character(200) :: msg
+        real(dp) :: nan
+
+        df = example()
+        t = df%aggregate([mean(col('flow')), sum(col('id')), row_count(), count(col('flow')), max(col('river')), &
+                          median(col('flow')), var(col('flow')), first_value(col('river')), last_value(col('flow')), &
+                          min(col('id')), sum(col('flow') * col('id')) .as. 'load', mean(col('tidal')), &
+                          any_max(), min(fill_null(col('river'), 'x')) .as. 'filled'])
+        call check(error, all(t%shape == [1, 14]), 'aggregate shape')
+        call t%get('flow_mean', x);    call check(error, abs(x(1) - 5.5_dp/3) < 1e-14_dp, 'mean')
+        call t%get('id_sum', n);       call check(error, n(1) == 10, 'sum')
+        call t%get('row_count', n);    call check(error, n(1) == 4, 'row_count')
+        call t%get('flow_count', n);   call check(error, n(1) == 3, 'count')
+        call t%get('river_max', s);    call check(error, s(1) == 'Wye', 'max of strings')
+        call t%get('flow_median', x);  call check(error, x(1) == 1.5_dp, 'median')
+        call t%get('flow_var', x);     call check(error, abs(x(1) - 7/3.0_dp) < 1e-14_dp, 'var')
+        call t%get('river_first_value', s); call check(error, s(1) == 'Thames', 'first')
+        call t%get('flow_last_value', x);   call check(error, x(1) == 3.5_dp, 'last')
+        call t%get('id_min', i)
+        call check(error, i(1) == 1 .and. t%columns(10)%dtype == DT_INT32, 'min keeps the type')
+        call t%get('load', x);         call check(error, x(1) == 17.5_dp, 'an expression')
+        call t%get('tidal_mean', x);   call check(error, x(1) == 0.75_dp, 'mean of logicals')
+        call check(error, t%columns(13)%dtype == DT_LOGICAL .and. t%columns(13)%bool(1), 'max of logicals')
+        call t%get('filled', s);       call check(error, s(1) == 'Severn', 'an expression that gives strings')
+
+        ! There's always one row, even if there's nothing to aggregate
+        df = df%filter(col('id') > 100)
+        t = df%aggregate([row_count(), sum(col('id')), mean(col('flow')), min(col('id')), max(col('river')), &
+                          first_value(col('flow')), last_value(col('river')), median(col('flow')), std(col('flow'))])
+        call check(error, all(t%shape == [1, 9]), 'aggregate nothing')
+        call check(error, t%columns(1)%i64(1) == 0 .and. t%columns(2)%i64(1) == 0, 'count and sum of nothing')
+        call check(error, all(t%columns(3:)%null_count == 1), 'the rest are null')
+
+        nan = 0
+        nan = nan / nan
+        df = DataFrame([column_t([nan, 3.0_dp, 1.0_dp], 'x'), column_t([nan, nan, nan], 'y'), &
+                        column_t([1.0, 2.0, 0.5], 'r4'), &
+                        column_t([datetime_t(2024, 1, 2), datetime_t(2023, 1, 1), datetime_t(2025, 1, 1)], 'when')])
+        t = df%aggregate([min(col('x')), max(col('x')), min(col('y')), median(col('x')), sum(col('x')), &
+                          min(col('r4')), max(col('when'))])
+        call check(error, t%columns(1)%r64(1) == 1 .and. t%columns(2)%r64(1) == 3, 'min and max ignore NaN')
+        call check(error, all(ieee_is_nan([t%columns(3)%r64(1), t%columns(4)%r64(1), t%columns(5)%r64(1)])), 'NaNs')
+        call check(error, t%columns(6)%dtype == DT_REAL32 .and. t%columns(6)%r32(1) == 0.5, 'min of real32')
+        call t%get('when_max', when);  call check(error, when(1)%year == 2025, 'max of datetimes')
+
+        df = example()
+        t = df%aggregate([mean(col('nope'))], stat, msg); call check(error, stat /= 0, 'missing column')
+        t = df%aggregate([mean(col('river'))], stat, msg); call check(error, stat /= 0, 'mean of strings')
+        t = df%aggregate([col('flow')], stat, msg);       call check(error, stat /= 0, 'not an aggregate')
+        t = df%aggregate([max(col('id')), max(col('id'))], stat, msg)
+        call check(error, stat /= 0, 'duplicate names')
+        df = DataFrame()
+        t = df%aggregate([row_count()], stat, msg);       call check(error, stat /= 0, 'no columns')
+
+      contains
+        function any_max() result(e)
+            type(expr_t) :: e
+            e = max(col('tidal'))
+        end function
+    end subroutine
+
+    subroutine test_aggregate_large(error)
+        !! Enough rows for threads, and for the median to use a sample
+        type(error_type), allocatable, intent(out) :: error
+        integer, parameter :: n = 300001
+        type(DataFrame) :: df, t, g
+        real(dp), allocatable :: x(:), y(:)
+        logical, allocatable :: valid(:)
+        integer :: i, shape
+        character(20) :: label
+
+        allocate(x(n), y(n), valid(n))
+        do shape = 1, 6
+            do i = 1, n
+                valid(i) = .true.
+                select case (shape)
+                case (1); x(i) = mod(i * 7919_int64, int(n, int64))     ! Each number from 0 to n-1
+                case (2); x(i) = i                                      ! In order
+                case (3); x(i) = mod(i, 2)                              ! Lots the same
+                case (4); x(i) = 5
+                case (5)                                                ! A sample gets the wrong idea
+                    x(i) = i
+                    if (mod(i, 18) == 1) x(i) = -i
+                case (6)
+                    x(i) = mod(i * 7919_int64, int(n, int64)) / 2
+                    valid(i) = mod(i, 3) /= 0
+                end select
+            end do
+            write(label, '(a,i0)') ', data ', shape
+            df = DataFrame([column_t(x, 'x', valid), column_t(spread(1, 1, n), 'one')])
+            t = df%aggregate([median(col('x')), sum(col('x')), std(col('x')), min(col('x')), max(col('x')), &
+                              count(col('x')), median(-col('x')) .as. 'neg'])
+            y(:count(valid)) = pack(x, valid)
+            i = count(valid)
+            call check(error, t%columns(1)%r64(1) == sorted_middle(y(:i)), 'median'//label)
+            call check(error, t%columns(7)%r64(1) == -t%columns(1)%r64(1), 'median of an expression'//label)
+            call check(error, t%columns(2)%r64(1) == sum(y(:i)), 'sum'//label)
+            call check(error, t%columns(4)%r64(1) == minval(y(:i)) .and. t%columns(5)%r64(1) == maxval(y(:i)), &
+                       'min and max'//label)
+            call check(error, t%columns(6)%i64(1) == i, 'count'//label)
+            g = df%group_by('one', [std(col('x')), median(col('x'))])
+            call check(error, abs(g%columns(2)%r64(1) - t%columns(3)%r64(1)) <= 1e-12_dp * t%columns(3)%r64(1), &
+                       'std the same as for one group'//label)
+            call check(error, g%columns(3)%r64(1) == t%columns(1)%r64(1), 'median the same as for one group'//label)
+        end do
+
+        ! A large value that doesn't vary much would lose everything if its squares were added up
+        x = [(1e9_dp + mod(i, 2), i = 1, n)]
+        df = DataFrame([column_t(x, 'x')])
+        call check(error, abs(df%var('x') - 0.25_dp) < 1e-5_dp, 'var of large values')
+        x(n/2) = x(n/2) / 0.0_dp * 0
+        df = DataFrame([column_t(x, 'x')])
+        call check(error, ieee_is_nan(df%median('x')) .and. ieee_is_nan(df%std('x')) .and. df%min('x') == 1e9_dp, &
+                   'one NaN')
+
+      contains
+
+        real(dp) function sorted_middle(x)
+            real(dp), intent(in) :: x(:)
+            type(DataFrame) :: a
+            integer :: m
+            m = size(x)
+            a = DataFrame([column_t(x, 'x')])
+            a = a%sort('x')
+            sorted_middle = (a%columns(1)%r64((m + 1) / 2) + a%columns(1)%r64(m / 2 + 1)) / 2
+        end function
+
+    end subroutine
+
+    subroutine test_single_values(error)
+        type(error_type), allocatable, intent(out) :: error
+        type(DataFrame) :: df
+        integer :: stat
+        character(200) :: msg
+        real(dp) :: x
+
+        df = example()
+        call check(error, df%sum('flow') == 5.5_dp .and. df%sum('id') == 10, 'sum')
+        call check(error, abs(df%mean('flow') - 5.5_dp/3) < 1e-14_dp, 'mean')
+        call check(error, df%min('flow') == 0.5_dp .and. df%max('id') == 4, 'min and max')
+        call check(error, df%median('id') == 2.5_dp, 'median')
+        call check(error, abs(df%var('id') - 5/3.0_dp) < 1e-14_dp .and. &
+                   abs(df%std('id')**2 - 5/3.0_dp) < 1e-14_dp, 'var and std')
+        call check(error, df%count('flow') == 3 .and. df%count('river') == 4, 'count')
+        x = df%mean('nope', stat, msg);   call check(error, stat /= 0 .and. ieee_is_nan(x), 'missing column')
+        x = df%max('river', stat, msg)
+        call check(error, stat /= 0 .and. index(msg, 'aggregate') > 0, 'max of strings is not a number')
+        x = df%mean('flow', stat, msg);   call check(error, stat == 0, 'stat is 0 if it worked')
+        df = df%filter(col('id') > 100)
+        call check(error, ieee_is_nan(df%mean('flow')) .and. ieee_is_nan(df%max('id')) .and. df%sum('id') == 0, &
+                   'nothing to summarise')
     end subroutine
 
 end module

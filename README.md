@@ -49,6 +49,40 @@ df = df%with_columns([col('flow') * 1000 .as. 'litres'])
 
 A new column with the same name as an existing one replaces it. All of the expressions use the original columns. `with_columns` also takes an array of `column_t`, for adding your own data. To get a single column without adding it to a dataframe, use `new_column = df%eval(col('flow') * 1000)`, where `new_column` is a `type(column_t)`.
 
+Expressions can use `+ - * / **`, comparisons, `.and.`, `.or.`, `.not.`, `sqrt`, `exp`, `log`, `log10`, `abs`, `is_null`, `is_not_null` and `fill_null`.
+
+### Changing columns and rows
+
+```fortran
+df = df%select('river,flow')                                ! Keep only these columns
+df = df%drop('clean')                                       ! Remove a column
+df = df%rename('flow', 'discharge')
+df = df%drop_nulls()                                        ! Or drop_nulls('flow') to only look at flow
+df = df%with_columns([fill_null(col('flow'), 0) .as. 'flow'])
+df = concat([df_2024, df_2025])                             ! Rows of one after the other
+```
+
+`df%names()` gives an array of the column names.
+
+### Dates and times
+
+ISO dates and times in CSV files, such as `2024-01-31` and `2024-01-31 09:30`, become `date` and `datetime` columns. Compare them with text or a `datetime_t`, and use `year_of`, `month_of`, `day_of`, `hour_of`, `minute_of`, `second_of`, `weekday_of`, `day_of_year` and `date_of` to get parts of them:
+
+```fortran
+df = df%filter(col('time') >= '2024-01-01')
+df = df%with_columns([month_of(col('time')) .as. 'month'])
+summary = df%group_by('month', [mean(col('flow'))])
+```
+
+`type(datetime_t), allocatable :: times(:)` works with `call df%get('time', times)`, and `column_t(times, 'time')` makes a column. There are no time zones or other formats yet: values with a time zone are left as strings.
+
+Subtracting two times gives a `duration`, and adding a `duration_t` moves a time:
+
+```fortran
+df = df%with_columns([col('end') - col('start') .as. 'length'])
+df = df%with_columns([total_hours(col('length')) .as. 'hours', col('end') + duration_t(days=1) .as. 'next'])
+```
+
 ### Sorting and grouping
 
 ```fortran
@@ -61,6 +95,63 @@ summary = df%group_by('river', [mean(col('flow')), &
 ```
 
 The columns of `summary` are `river`, `flow_mean`, `double` and `row_count`. Keys can be an array of names or a comma-separated list, such as `'river,site'`. The aggregates are `sum`, `mean`, `median`, `min`, `max`, `std`, `var`, `count`, `first_value`, `last_value` and `row_count`.
+
+For totals of the whole dataframe, use `aggregate`, or get a single number from a column:
+
+```fortran
+totals = df%aggregate([sum(col('flow')), max(col('flow')) .as. 'highest'])      ! One row
+average = df%mean('flow')                                                       ! A real64
+```
+
+### Joining
+
+```fortran
+df = df%join(sites, 'site')                         ! Only rows with a match
+df = df%join(sites, 'site,date', how='left')        ! All rows of df
+```
+
+`how` can be `inner`, `left`, `full`, `semi` or `anti`. The last two filter `df` by whether there's a match, without adding columns. Null keys never match.
+
+### Files that are too large for memory
+
+`scan_csv` reads a file in batches, and only keeps what's needed for the result:
+
+```fortran
+type(LazyFrame) :: scan
+
+scan = scan_csv('big.csv')
+scan = scan%filter(col('flow') > 2.0_dp)
+scan = scan%group_by('river', [mean(col('flow')), row_count()])
+df = scan%collect()                     ! Nothing is read until here
+```
+
+The steps are `filter`, `with_columns`, `select`, `group_by`, `aggregate` and `join` (to a dataframe that fits in memory). Finish with `collect` to get a dataframe, or `call scan%write_csv('out.csv')` to write the result straight to a file. Without `group_by`, that can be larger than memory too.
+
+Column types come from a sample spread through the file. **If a value elsewhere doesn't fit, the file is read again with the right types**, so the result is still correct but takes up to about twice as long. To avoid that:
+
+- **Give the types** of the columns you use, with `string_columns`, `real_columns`, `integer_columns`, `logical_columns`, `date_columns` and `datetime_columns`. There's then no need for a sample, and a value that doesn't fit is an error.
+- **Or stop with an error** instead of reading again, with `scan_csv('big.csv', reread=.false.)`. The message gives the row, column and value.
+
+### Writing files
+
+```fortran
+call df%write_csv('out.csv')
+```
+
+Reals have enough digits to be exactly the same when they're read back. See also `delimiter`, `has_header` and `null_value`.
+
+### Avoiding copies
+
+`with_columns`, `select`, `drop` and `rename` give a new dataframe, so they copy the columns that don't change. If you don't need the original, change it in place instead. That's much faster for large dataframes:
+
+```fortran
+call df%add_columns([col('flow') * 1000 .as. 'litres'])     ! As with_columns
+call df%keep_columns('site,litres')                         ! As select
+call df%drop_columns('site')                                ! As drop
+call df%rename_columns('litres', 'volume')                  ! As rename
+```
+
+To filter on columns that you don't need afterwards, choose the ones to keep: `df%filter(col('flow') > 2, columns='site')`.
 
 ### Using columns without copying
 
@@ -77,14 +168,14 @@ The dataframe must be a `target`, and the pointer is only usable until the dataf
 
 ### Things to know
 
-- **Types:** int32, int64, real32, real64, logical and string.
+- **Types:** int32, int64, real32, real64, logical, string, date, datetime and duration.
 - **`get`** converts to the type of the array you pass. It is an error if values don't fit, or for real to integer. Nulls become NaN in reals; for other types, ask for them with `call df%get('id', id, valid=valid)`.
 - **`filter`** takes an expression or a logical array. Comparisons with null are null, and those rows are dropped. Use `is_null(col('x'))` to find them. Dividing integers gives a real. As usual in Fortran, trailing blanks are ignored when comparing strings.
 - **`sort`** keeps equal rows in order. Nulls are always last, and NaN counts as larger than any number.
 - **`group_by`** gives groups in the order they first appear. Null is a group of its own. Aggregates ignore nulls, except `first_value`, `last_value` and `row_count`; `min` and `max` also ignore NaN. `std` and `var` divide by n-1.
-- **Names:** `use grizzly` brings in some short names: `col`, `lit`, `mean`, `std`, `var` and `median`, as well as versions of `sum`, `min`, `max` and `count` for columns. Fortran's own `sum`, `min`, `max` and `count` still work as usual. You can't have a variable with one of these names in the same program or procedure as `use grizzly`, but you can rename Grizzly's: `use grizzly, gz_mean => mean`.
-- **`read_csv`** makes each column int64, real64, logical or string, whichever fits first. Every value is checked, so a surprise in the last row changes the column's type rather than being an error. Empty fields and `NA` are null. IDs like `007` are read as integers unless you pass `string_columns=['id']`. Use `real_columns=['flow']` for columns that must be real64: they stay real even if they only contain integers or nulls, and anything that isn't a number is an error. See also `delimiter`, `has_header` and `null_values`.
-- **Threads:** `read_csv`, `filter`, `with_columns`, `eval`, `sort` and `group_by` use OpenMP to share work between threads, for files over about 0.5 MB and dataframes with at least 50,000 rows. fpm turns this on for you; with other build systems, compile with `-fopenmp` (`-qopenmp` for ifx; without it, everything still works on one thread). Set the `OMP_NUM_THREADS` environment variable to choose how many threads to use. Results are exactly the same however many there are.
+- **Names:** `use grizzly` brings in some short names: `col`, `lit`, `mean`, `std`, `var`, `median` and `concat`, as well as versions of `sum`, `min`, `max`, `count`, `sqrt`, `exp`, `log`, `log10` and `abs` for columns. Fortran's own versions of those still work as usual. You can't have a variable with one of these names in the same program or procedure as `use grizzly`, but you can rename Grizzly's: `use grizzly, gz_mean => mean`.
+- **`read_csv`** makes each column int64, real64, logical, date, datetime or string, whichever fits first. Every value is checked, so a surprise in the last row changes the column's type rather than being an error. Empty fields and `NA` are null. IDs like `007` are read as integers unless you pass `string_columns=['id']`. Use `real_columns=['flow']` for columns that must be real64: they stay real even if they only contain integers or nulls, and anything that isn't a number is an error. `integer_columns`, `logical_columns`, `date_columns` and `datetime_columns` work in the same way. Use `columns=['river', 'flow ']` to only read some of the columns. See also `delimiter`, `has_header` and `null_values`.
+- **Threads:** `read_csv`, `scan_csv`, `write_csv`, `filter`, `with_columns`, `select`, `eval`, `sort`, `group_by`, `aggregate` and `join` use OpenMP to share work between threads, for files over about 0.5 MB and dataframes with at least 50,000 rows. fpm turns this on for you; with other build systems, compile with `-fopenmp` (`-qopenmp` for ifx; without it, everything still works on one thread). Set the `OMP_NUM_THREADS` environment variable to choose how many threads to use. Results are exactly the same however many there are. If you have OpenMP threads of your own, don't call Grizzly from them with gfortran 15.2 or older, or 16.1: [a bug in those](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=125059) makes threads share dataframes that should be separate.
 - **Errors** stop the program, unless you pass `stat` (and optionally `errmsg`, a fixed-length character variable).
 - **Compilers:** gfortran (11 to 16), Intel ifx (2026.0 to 2026.3) and LLVM Flang (20 to 23) are supported, and tested on Linux. With fpm:
   - **ifx** also needs Intel's C compiler, `icx`, to be installed. Add `--flag "-assume minus0"` if you need to keep the sign of minus zero.
@@ -104,5 +195,7 @@ fpm test -- csv numbers     # One test
 ## Design
 
 Each column owns its memory as ordinary Fortran allocatable arrays, laid out as [Apache Arrow](https://arrow.apache.org/docs/format/Columnar.html) specifies: a validity bitmap for nulls, and offsets plus one byte buffer for strings. The exception is logicals, which are Fortran `logical` arrays rather than bits. There is no dependency on Arrow.
+
+Dataframes never share columns, unlike in Polars. That would need each column to count how many dataframes use it, through Fortran's `final` procedures and defined assignment. No version of gfortran that we support does those reliably, so it could leak memory or free columns that are still in use. `add_columns`, `keep_columns`, `drop_columns` and `rename_columns` avoid copying instead.
 
 `src/expr_ops_mod.f90` is generated by `tools/generate_expr_ops.py`, and `src/powers_mod.f90` by `tools/generate_powers.py`.

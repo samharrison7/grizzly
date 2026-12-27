@@ -5,8 +5,11 @@ program main
     use suite_columns, only: collect_columns
     use suite_expressions, only: collect_expressions
     use suite_csv, only: collect_csv
+    use suite_datetime, only: collect_datetime
     use suite_sorting, only: collect_sorting
     use suite_grouping, only: collect_grouping
+    use suite_joining, only: collect_joining
+    use suite_lazy, only: collect_lazy
     use suite_threads, only: collect_threads
     implicit none
     type(testsuite_type), allocatable :: suites(:)
@@ -17,8 +20,11 @@ program main
         new_testsuite('columns', collect_columns), &
         new_testsuite('expressions', collect_expressions), &
         new_testsuite('csv', collect_csv), &
+        new_testsuite('datetime', collect_datetime), &
         new_testsuite('sorting', collect_sorting), &
         new_testsuite('grouping', collect_grouping), &
+        new_testsuite('joining', collect_joining), &
+        new_testsuite('lazy', collect_lazy), &
         new_testsuite('threads', collect_threads)]
     call get_argument(1, suite)
     call get_argument(2, test)

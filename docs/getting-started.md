@@ -87,5 +87,6 @@ Write real constants in double precision, such as `0.1_dp`. A plain `0.1` is sin
 ## Next steps
 
 - [](reference/dataframe.md): everything that you can do with a dataframe
-- [](reference/expressions.md): what you can write inside `filter` and `group_by`
+- [](reference/expressions.md): what you can write inside `filter`, `group_by` and `aggregate`
 - [](reference/read-csv.md): options for reading files
+- [](reference/scan-csv.md): working with files that are too large for memory

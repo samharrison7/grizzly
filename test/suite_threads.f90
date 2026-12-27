@@ -3,7 +3,8 @@ module suite_threads
     use, intrinsic :: iso_fortran_env, only: int64, dp => real64
     use testdrive, only: error_type, new_unittest, unittest_type
     use grizzly
-    use helpers, only: check, LF, CSV_FILE, same, from_csv, write_csv, delete_csv
+    use csv_reader_mod, only: batch_size, min_block
+    use helpers, only: check, identical, LF, CSV_FILE, same, from_csv, write_csv, delete_csv
     !$ use omp_lib, only: omp_set_num_threads, omp_get_max_threads, omp_in_parallel
     implicit none
     private
@@ -16,6 +17,7 @@ module suite_threads
         type(unittest_type), allocatable, intent(out) :: tests(:)
         tests = [ &
             new_unittest('csv_threads', test_csv_threads), &
+            new_unittest('lazy_threads', test_lazy_threads), &
             new_unittest('threads', test_threads)]
     end subroutine
 
@@ -119,12 +121,53 @@ module suite_threads
         !$ call omp_set_num_threads(before)
     end subroutine
 
+    subroutine test_lazy_threads(error)
+        !! Scans must give exactly the same with any number of threads, and so must writing
+        type(error_type), allocatable, intent(out) :: error
+        integer, parameter :: n = 60000
+        type(DataFrame) :: df, one(3), many(3)
+        type(LazyFrame) :: scan, step
+        integer(int64) :: old_batch, old_block
+        character(20) :: label
+        integer :: before, i, j, threads
+
+        before = 1
+        !$ before = omp_get_max_threads()
+        df = DataFrame([column_t([(i, i = 1, n)], 'id'), column_t([(mod(i, 7), i = 1, n)], 'key'), &
+                        column_t([(sin(real(i, dp)) * 1000, i = 1, n)], 'x', valid=[(mod(i, 11) /= 0, i = 1, n)])])
+        old_batch = batch_size
+        old_block = min_block
+        batch_size = 300000
+        min_block = 20000
+        do threads = 1, 7, 3
+            !$ call omp_set_num_threads(threads)
+            call df%write_csv(CSV_FILE)
+            scan = scan_csv(CSV_FILE)
+            many(1) = scan%collect()
+            step = scan%group_by('key', [mean(col('x')), std(col('x')), sum(col('x')), median(col('x')) .as. 'm'])
+            many(2) = step%collect()
+            step = scan%filter(col('x') > 0)
+            step = step%group_by('key', [mean(col('x')), std(col('x')), sum(col('x')), row_count()])
+            many(3) = step%collect()
+            if (threads == 1) one = many
+            do j = 1, size(many)
+                write(label, '(i0,a,i0)') threads, ' threads, result ', j
+                call check(error, identical(one(j), many(j)), 'scan with '//trim(label))
+            end do
+        end do
+        call check(error, all(abs(many(1)%columns(3)%r64 - df%columns(3)%r64) <= 0), 'read what was written')
+        batch_size = old_batch
+        min_block = old_block
+        !$ call omp_set_num_threads(before)
+        call delete_csv()
+    end subroutine
+
     subroutine test_threads(error)
         !! filter, sort and group_by must give exactly the same with any number of threads.
         !! The numbers of distinct values are chosen to use each method of grouping
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: n = 200000, distinct(3) = [3, 1000, 150000]
-        type(DataFrame) :: df, one(6), many(6)
+        type(DataFrame) :: df, one(8), many(8)
         integer, allocatable :: id(:), key(:), total(:)
         real(dp), allocatable :: x(:)
         logical, allocatable :: valid(:)
@@ -155,6 +198,9 @@ module suite_threads
                                               min(col('s')), max(col('x')), row_count()])
                 many(5) = df%group_by('s', [mean(col('x') * 2) .as. 'm', first_value(col('id')), count(col('x'))])
                 many(6) = df%group_by('key,s', [sum(col('id')), var(col('x'))])
+                many(7) = df%aggregate([sum(col('x')), std(col('x')), median(col('x')), mean(col('x') * 2) .as. 'm', &
+                                        min(col('s')), max(col('x')), last_value(col('id'))])
+                many(8) = df%group_by('x', [row_count(), sum(col('id'))])
                 if (threads == 1) one = many
                 do j = 1, size(many)
                     write(label, '(i0,a,i0,a,i0,a)') distinct(k), ' values, ', threads, ' threads, result ', j
@@ -174,25 +220,5 @@ module suite_threads
         end do
         !$ call omp_set_num_threads(before)
     end subroutine
-
-    logical function identical(a, b)
-        !! Do two dataframes have exactly the same data?
-        type(DataFrame), intent(in) :: a, b
-        integer :: j
-        identical = a%ncols == b%ncols .and. a%nrows == b%nrows
-        if (.not. identical) return
-        do j = 1, a%ncols
-            associate (p => a%columns(j), q => b%columns(j))
-                identical = identical .and. p%dtype == q%dtype .and. p%name == q%name .and. p%null_count == q%null_count
-                if (.not. identical) return
-                if (allocated(p%i32)) identical = all(p%i32 == q%i32)
-                if (allocated(p%i64)) identical = all(p%i64 == q%i64)
-                if (allocated(p%r64)) identical = all(p%r64 == q%r64)
-                if (allocated(p%offsets)) identical = all(p%offsets == q%offsets) .and. p%chars == q%chars
-                if (allocated(p%validity) .and. identical) identical = all(p%validity == q%validity)
-            end associate
-            if (.not. identical) return
-        end do
-    end function
 
 end module
