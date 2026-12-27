@@ -1,8 +1,14 @@
 # Grizzly - dataframes for Fortran
 
-🐻 Because grizzly bears are faster than pandas 🐼
+🐻 Because grizzly bears are faster than pandas and polar bears 🐼🐻❄️
 
-Grizzly is a native Fortran library for tabular data analysis and manipulation using pandas-, Polars- and Arrow-like dataframes.
+   Grizzly is a native Fortran library for analysing and manipulating tabular data, using dataframes like those in Pandas and Polars. It is:
+
+   - **Fast**: often faster than Polars, and usually much faster than Pandas. See [our benchmarks](https://github.com/samharrison7/grizzly-benchmark)
+   - **Efficient**: files that are larger than memory can be processed in batches, with lazy loading
+   - **Expressive**: filters and calculations are written as expressions, such as `df%filter(col('flow') > 2)`, as concisely as Fortran allows
+   - **Self-contained**: it doesn't need any other libraries, except (optionally) OpenMP for threading
+   - **At an early stage**: it only reads and writes CSV files so far. It can filter, sort, group and join, and has integer, real, logical, string, date, datetime and duration columns
 
 ## Installation
 
