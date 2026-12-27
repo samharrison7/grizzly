@@ -31,9 +31,10 @@ jobs:
           # Without minus0, ifx drops the sign of minus zero
           - {compiler: intel, version: '2026.0', flags: '-assume minus0'}
           - {compiler: intel, version: '2026.3', flags: '-assume minus0'}
-          # fpm's release profile doesn't optimise with Flang, so ask for it
-          - {compiler: flang, version: '20', release-flags: '-O3'}
-          - {compiler: flang, version: '23', release-flags: '-O3'}
+          # fpm's release profile doesn't optimise with Flang, so ask for it. fpm should turn on OpenMP by
+          # itself, but leaves it out without an error if Flang's omp_lib module is missing
+          - {compiler: flang, version: '20', flags: '-fopenmp', release-flags: '-O3'}
+          - {compiler: flang, version: '23', flags: '-fopenmp', release-flags: '-O3'}
     env:
       OMP_NUM_THREADS: 4
     steps:
