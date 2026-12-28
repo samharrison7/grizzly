@@ -9,6 +9,12 @@ module csv_reader_mod
     !! Meanwhile, one of the threads reads the text for the next batch. Only one can, as Fortran
     !! doesn't allow the same file to be opened twice.
     !!
+    !! The other threads can end up waiting for that one, so read_columns maps the file into
+    !! memory instead, if it can (see mapping_mod). Then there's nothing to read, and each
+    !! thread uses the text of its own blocks straight from the system's copy. Batches are
+    !! larger, as they don't need a buffer. Scans don't do this, and neither does a single thread,
+    !! as nothing would be waiting and it can be slower if the file has to come from the disk.
+    !!
     !! Each column's type is a guess from the values so far. If a later value doesn't fit,
     !! the column moves on to the next type. Integers become reals in place, and dates become
     !! datetimes, but otherwise the text of the earlier values is needed again. Within a
@@ -20,10 +26,12 @@ module csv_reader_mod
     !! there's an error, read the batch again as a single block. That way, neither the result
     !! nor the error can depend on the number of threads. The size of a batch mustn't depend
     !! on it either, as scans add up reals a batch at a time, which affects how they round.
+    use, intrinsic :: iso_c_binding, only: c_ptr, c_null_ptr, c_associated, c_f_pointer, c_char
     use, intrinsic :: iso_fortran_env, only: int8, int32, int64, real64
     use column_mod, only: column_t, append_validity, DT_NONE, DT_INT64, DT_REAL64, &
         DT_LOGICAL, DT_STRING, DT_DATE, DT_DATETIME
     use datetime_mod, only: parse_datetime, ONE_DAY
+    use mapping_mod, only: map_file, unmap_file
     use numbers_mod, only: parse_int, parse_real, parse_logical, quick_int, quick_real
     use parallel_mod, only: threads_for, threads_for_blocks
     implicit none
@@ -116,6 +124,7 @@ module csv_reader_mod
         character(:), allocatable :: buffer
         integer(int64) :: have = 0      !! How much of the buffer is waiting to be used
         type(ahead_t) :: ahead
+        type(c_ptr) :: map = c_null_ptr     !! The whole file, if it's mapped. Then there's no buffer
     end type
 
     type :: pass_t
@@ -126,6 +135,8 @@ module csv_reader_mod
 
     ! These are only variables so that the tests can make them smaller. All are in characters
     integer(int64), public :: batch_size = 16 * 1024 * 1024
+    integer(int64), public :: mapped_batches = 16       !! How many times larger they are if the file is mapped
+    logical, public :: map_files = .true.
     integer(int64), public :: min_block = 262144
     integer(int64), public :: sample_piece = 65536
 
@@ -294,12 +305,19 @@ module csv_reader_mod
         do pass = 1, MAX_PASSES
             call start_pass(reader, source, err)
             if (len(err) > 0) exit
+            if (pass == 1 .and. map_files .and. threads_for_blocks(2) > 1) then
+                call map_file(source%path, reader%size, reader%map)
+            end if
             again = .false.
             minus_zero = .false.
             nrows = 0
             where (now%active) found_in = pass
             do
-                call next_batch(reader, source, now, blocks, err)
+                if (c_associated(reader%map)) then
+                    call next_mapped(reader, source, now, blocks, err)
+                else
+                    call next_batch(reader, source, now, blocks, err)
+                end if
                 if (len(err) > 0 .or. .not. allocated(blocks)) exit
                 nrows = nrows + sum(int(blocks%nrows, int64))
                 if (nrows > huge(1) - 1) then
@@ -408,6 +426,7 @@ module csv_reader_mod
 
     subroutine close_reader(r)
         type(csv_reader_t), intent(inout) :: r
+        call unmap_file(r%map, r%size)
         if (r%is_open) close(r%unit)
         r%is_open = .false.
         if (allocated(r%buffer)) deallocate(r%buffer)
@@ -555,6 +574,64 @@ module csv_reader_mod
             r%buffer(i:i) = r%buffer(end+i:end+i)
         end do
         r%have = r%have - end
+    end subroutine
+
+    subroutine next_mapped(r, source, columns, blocks, err)
+        !! The same as next_batch, for a file that's mapped
+        type(csv_reader_t), intent(inout) :: r
+        type(csv_source_t), intent(in) :: source
+        type(builder_t), intent(in) :: columns(:)
+        type(block_t), allocatable, intent(inout) :: blocks(:)
+        character(:), allocatable, intent(inout) :: err
+        character(source%null_len), allocatable :: nulls(:)
+        character(kind=c_char), pointer, contiguous :: file(:)
+        integer(int64) :: n, end
+        logical :: ok
+
+        if (allocated(blocks)) deallocate(blocks)
+        if (r%read >= r%size) return
+        call unpack_nulls(source, nulls)
+        call c_f_pointer(r%map, file, [r%size])
+        n = batch_size * mapped_batches
+        do
+            n = min(n, r%size - r%read)
+            call read_text(file(r%read+1:r%read+n), n)
+            if (ok .or. end > 0) exit
+            n = 2 * n           ! There isn't room for a whole row
+        end do
+        if (.not. ok) then
+            err = blocks(1)%err
+            return
+        end if
+        r%row = r%row + sum(int(blocks%nrows, int64))
+        r%read = r%read + end
+
+      contains
+
+        subroutine read_text(text, n)
+            !! The text is an array as Fortran allows an array of single characters to be
+            !! passed to one with longer strings, but not to a string
+            integer(int64), intent(in) :: n
+            character(n), intent(in) :: text(1)
+            integer(int64) :: first_try
+            logical :: at_end, has_quotes
+
+            at_end = r%read + n == r%size
+            end = n
+            has_quotes = .true.         ! There might be, anyway
+            if (.not. at_end) call find_last_newline(text(1), end, has_quotes)
+            ok = .false.
+            if (end > 0) call read_batch(text(1)(:end), source%delimiter, r%row, nulls, columns, has_quotes, blocks, ok)
+            if (ok .or. at_end) return
+
+            ! There's a mistake in the file, or stray quotes made this the wrong place to stop
+            first_try = end
+            end = whole_rows(text(1), source%delimiter, size(columns))
+            if (end > 0 .and. end /= first_try) then
+                call read_batch(text(1)(:end), source%delimiter, r%row, nulls, columns, .true., blocks, ok)
+            end if
+        end subroutine
+
     end subroutine
 
     subroutine read_batch(text, delim, skip, null_values, columns, maybe_quotes, blocks, ok, ahead, file_size)
@@ -898,6 +975,10 @@ module csv_reader_mod
                 call find_fields(text, delim, chunk, f, block%err)
                 if (len(block%err) > 0) return
                 if (f%nrows == 0) exit
+                if (f%row - skip + f%nrows > rows) then     ! There's no room for these
+                    block%err = 'the file changed while it was being read'
+                    return
+                end if
                 do j = 1, f%ncols
                     if (.not. block%builders(j)%active .or. block%builders(j)%restart) cycle
                     call add_chunk(text, f, j, null_values, block%builders(j), block%err)

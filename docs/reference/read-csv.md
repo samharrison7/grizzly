@@ -18,7 +18,9 @@ To save time and memory, only read the columns that you need:
 
 Dates such as `2024-01-31`, with or without a time, are recognised too: see [](dates.md).
 
-The file is read in batches, so it's never all in memory at once, but the dataframe is. If that's too large, use [`scan_csv`](scan-csv.md).
+The file itself doesn't have to fit in memory, but the dataframe does. If that's too large, use [`scan_csv`](scan-csv.md).
+
+Don't let another program change the file while it's being read. With more than one thread, on Linux and macOS, `read_csv` uses the system's copy of the file rather than making its own. If the file gets shorter, your program can stop with a "bus error", which `stat` can't catch.
 
 The rest of this page is generated from the comments in the source code.
 

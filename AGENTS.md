@@ -1,6 +1,6 @@
 # Working on Grizzly
 
-Grizzly is a dataframe library in modern Fortran, similar to Pandas and Polars. This file is for coding agents, but people may find it useful too. `docs/developers.md` has more about setting up.
+Grizzly is a dataframe library in modern Fortran, similar to Pandas and Polars. This file is for coding agents, but people may find it useful too. `docs/developers.md` has more about setting up, and `TODO.md` lists things to work on later.
 
 ## Commands
 
@@ -25,6 +25,7 @@ Before you finish a change to `src`, run all of the tests with `test` and `test-
 | `src/expr_mod.f90`, `src/eval_mod.f90` | Expressions like `col('x') > 2`, and working them out |
 | `src/codes_mod.f90`, `group_mod`, `aggregate_mod`, `join_mod`, `order_mod` | Grouping, joining and sorting |
 | `src/csv_mod.f90`, `csv_reader_mod`, `csv_writer_mod`, `numbers_mod` | CSV files, and converting text to numbers |
+| `src/mapping_mod.F90` | Mapping files into memory, for `read_csv`. It's preprocessed, as Windows can't do this |
 | `src/lazy_mod.f90` | `scan_csv`, for files that are larger than memory |
 | `src/print_mod.f90` | Printing tables |
 | `src/parallel_mod.f90` | How work is shared between threads |
@@ -42,7 +43,7 @@ Each module starts with a comment about how it works. Read that before you chang
 - **A real that's written to a file and read again is exactly the same number.**
 - **Columns are laid out as Apache Arrow specifies**, apart from logicals. See `column_mod`.
 - **Dataframes never share columns.** Assigning one copies it. Use `move_alloc` or `move_columns` to avoid copies.
-- **No dependencies**, other than OpenMP, which is optional. It must still build without it, so put `!$` in front of anything that uses `omp_lib`.
+- **No dependencies**, other than OpenMP, which is optional, and C functions that the system already has. It must still build without it, so put `!$` in front of anything that uses `omp_lib`.
 
 ## Fortran style
 

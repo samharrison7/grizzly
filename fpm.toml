@@ -1,6 +1,6 @@
 name = "grizzly"
 version = "0.0.1"
-license = "MIT"
+license = "BSD-3-Clause"
 author = "Sam Harrison"
 maintainer = "samharrison.xg@gmail.com"
 copyright = "Copyright 2026, Sam Harrison"

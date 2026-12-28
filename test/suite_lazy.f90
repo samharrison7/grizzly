@@ -1,11 +1,13 @@
 module suite_lazy
     !! Reading in batches, scan_csv and writing CSV files
     use, intrinsic :: iso_fortran_env, only: int64, real32, dp => real64
+    use, intrinsic :: iso_c_binding, only: c_ptr, c_associated
     use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan, ieee_positive_inf
     use testdrive, only: error_type, new_unittest, unittest_type
     use grizzly
     use column_mod, only: DT_DATE, DT_DATETIME
-    use csv_reader_mod, only: batch_size, min_block, sample_piece
+    use csv_reader_mod, only: batch_size, min_block, sample_piece, mapped_batches, map_files
+    use mapping_mod, only: map_file, unmap_file
     !$ use omp_lib, only: omp_get_max_threads, omp_set_num_threads
     use helpers, only: check, identical, LF, CRLF, CSV_FILE, same, write_csv, delete_csv
     implicit none
@@ -23,6 +25,7 @@ module suite_lazy
         tests = [ &
             new_unittest('batches', test_batches), &
             new_unittest('batch_errors', test_batch_errors), &
+            new_unittest('mapping', test_mapping), &
             new_unittest('columns', test_columns), &
             new_unittest('given_types', test_given_types), &
             new_unittest('steps', test_steps), &
@@ -45,6 +48,7 @@ module suite_lazy
         integer, intent(in) :: batch
         integer, intent(in), optional :: piece
         batch_size = batch
+        mapped_batches = 1
         min_block = max(batch / 3, 1)
         !$ if (threads == 0) threads = omp_get_max_threads()
         !$ call omp_set_num_threads(min(threads, 3))
@@ -53,6 +57,8 @@ module suite_lazy
 
     subroutine normal_batches()
         batch_size = 16 * 1024 * 1024
+        mapped_batches = 16
+        map_files = .true.
         min_block = 262144
         sample_piece = 65536
         !$ if (threads > 0) call omp_set_num_threads(threads)
@@ -119,7 +125,7 @@ module suite_lazy
 
     subroutine test_batches(error)
         !! The size of the batches and pieces of the sample mustn't affect the result, whether
-        !! it's from read_csv or scan_csv
+        !! it's from read_csv, with or without mapping the file, or scan_csv
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: sizes(8) = [1, 10, 37, 64, 200, 1000, 3001, 10000]
         type(dataframe_t) :: want, got
@@ -134,8 +140,12 @@ module suite_lazy
             do i = 1, size(sizes)
                 call small_batches(sizes(i), max(1, sizes(i) / 100))
                 write(label, '(a,i0,a,i0)') 'file ', k, ', batches of ', sizes(i)
+                map_files = .true.
                 got = read_csv(CSV_FILE)
                 call check(error, identical(want, got), 'read_csv, '//trim(label))
+                map_files = .false.
+                got = read_csv(CSV_FILE)
+                call check(error, identical(want, got), 'read_csv without mapping, '//trim(label))
                 scan = scan_csv(CSV_FILE)
                 got = scan%collect()
                 call check(error, identical(want, got), 'scan_csv, '//trim(label))
@@ -169,14 +179,37 @@ module suite_lazy
             call write_csv(text)
             do i = 1, size(sizes)
                 call small_batches(sizes(i), 1)
+                map_files = .true.
                 df = read_csv(CSV_FILE, stat=stat, errmsg=msg)
                 call check(error, stat /= 0 .and. index(msg, trim(want)) > 0, 'read_csv: '//trim(msg))
+                map_files = .false.
+                df = read_csv(CSV_FILE, stat=stat, errmsg=msg)
+                call check(error, stat /= 0 .and. index(msg, trim(want)) > 0, 'read_csv without mapping: '//trim(msg))
                 scan = scan_csv(CSV_FILE)
                 df = scan%collect(stat, msg)
                 call check(error, stat /= 0 .and. index(msg, trim(want)) > 0, 'scan_csv: '//trim(msg))
             end do
         end do
         call normal_batches()
+        call delete_csv()
+    end subroutine
+
+    subroutine test_mapping(error)
+        !! Files that can't be mapped give a null address, and then read_csv reads them as usual
+        type(error_type), allocatable, intent(out) :: error
+        type(c_ptr) :: address
+
+        call write_csv('a'//LF//'1'//LF)
+        call map_file(CSV_FILE, 5_int64, address)
+        call check(error, .not. c_associated(address), 'the size is wrong')
+        call map_file('does_not_exist.csv', 4_int64, address)
+        call check(error, .not. c_associated(address), 'no such file')
+        call map_file(CSV_FILE, 0_int64, address)
+        call check(error, .not. c_associated(address), 'nothing to map')
+        call unmap_file(address, 0_int64)
+        call map_file(CSV_FILE, 4_int64, address)       ! Null on Windows
+        call unmap_file(address, 4_int64)
+        call check(error, .not. c_associated(address), 'unmapped')
         call delete_csv()
     end subroutine
 

@@ -3,7 +3,7 @@ module suite_threads
     use, intrinsic :: iso_fortran_env, only: int64, dp => real64
     use testdrive, only: error_type, new_unittest, unittest_type
     use grizzly
-    use csv_reader_mod, only: batch_size, min_block
+    use csv_reader_mod, only: batch_size, min_block, map_files, mapped_batches
     use parallel_mod, only: threads_for, threads_for_blocks
     use helpers, only: check, identical, LF, CSV_FILE, same, from_csv, write_csv, delete_csv
     !$ use omp_lib, only: omp_set_num_threads, omp_get_max_threads, omp_in_parallel
@@ -144,9 +144,9 @@ module suite_threads
         !! Scans must give exactly the same with any number of threads, and so must writing
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: n = 60000
-        type(dataframe_t) :: df, one(3), many(3)
+        type(dataframe_t) :: df, one(5), many(5)
         type(lazyframe_t) :: scan, step
-        integer(int64) :: old_batch, old_block
+        integer(int64) :: old_batch, old_block, old_mapped
         character(20) :: label
         integer :: before, i, j, threads
 
@@ -156,7 +156,9 @@ module suite_threads
                           column_t([(sin(real(i, dp)) * 1000, i = 1, n)], 'x', valid=[(mod(i, 11) /= 0, i = 1, n)])])
         old_batch = batch_size
         old_block = min_block
+        old_mapped = mapped_batches
         batch_size = 300000
+        mapped_batches = 2
         min_block = 20000
         do threads = 1, 7, 3
             !$ call omp_set_num_threads(threads)
@@ -168,14 +170,20 @@ module suite_threads
             step = scan%filter(col('x') > 0)
             step = step%group_by('key', [mean(col('x')), std(col('x')), sum(col('x')), row_count()])
             many(3) = step%collect()
+            many(4) = read_csv(CSV_FILE)
+            map_files = .false.
+            many(5) = read_csv(CSV_FILE)
+            map_files = .true.
             if (threads == 1) one = many
+            call check(error, identical(many(4), many(5)), 'mapping the file changed the result')
             do j = 1, size(many)
                 write(label, '(i0,a,i0)') threads, ' threads, result ', j
-                call check(error, identical(one(j), many(j)), 'scan with '//trim(label))
+                call check(error, identical(one(j), many(j)), 'scan or read with '//trim(label))
             end do
         end do
         call check(error, all(abs(many(1)%columns(3)%r64 - df%columns(3)%r64) <= 0), 'read what was written')
         batch_size = old_batch
+        mapped_batches = old_mapped
         min_block = old_block
         !$ call omp_set_num_threads(before)
         call delete_csv()
