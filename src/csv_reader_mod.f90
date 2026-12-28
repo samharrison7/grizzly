@@ -603,7 +603,7 @@ module csv_reader_mod
         logical :: quoted
 
         n = len(text, int64)
-        !$omp parallel do schedule(static) if (n > min_block)
+        !$omp parallel do schedule(static) num_threads(threads_for_blocks(size(quotes))) if (n > min_block)
         do k = 1, size(quotes)
             quotes(k) = count_quotes(text(n*(k-1)/size(quotes)+1:n*k/size(quotes)))
         end do

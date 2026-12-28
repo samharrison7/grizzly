@@ -46,7 +46,7 @@ An error stops the program with a message. To handle it yourself, pass `stat`, w
 
 ## Threads
 
-`read_csv`, `scan_csv`, `write_csv`, `filter`, `with_columns`, `eval`, `sort`, `group_by`, `aggregate` and `join` share work between threads, for files over about 0.5 MB and dataframes with at least 50,000 rows. Each thread gets at least 5,000 of them. Set the `OMP_NUM_THREADS` environment variable to choose how many. The results are exactly the same.
+`read_csv`, `scan_csv`, `write_csv`, `filter`, `with_columns`, `eval`, `sort`, `group_by`, `aggregate` and `join` share work between threads, for files over about 0.5 MB and dataframes with at least 50,000 rows. More than 16 threads are only used if there are at least 50,000 rows for each, and never to read a CSV file. Set the `OMP_NUM_THREADS` environment variable to choose how many. The results are exactly the same.
 
 fpm turns threads on for you. With other build systems, compile with `-fopenmp` (`-qopenmp` for ifx).
 

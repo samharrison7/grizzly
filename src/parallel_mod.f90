@@ -19,11 +19,14 @@ module parallel_mod
     public :: threads_for, threads_for_blocks, block_start
 
     integer, parameter :: MIN_ROWS = 50000      !! Starting threads isn't worth it for fewer
-    integer, parameter :: ROWS_EACH = 5000
-        !! The fewest for one thread. This only matters with more than 10 threads. With 8 and 16 of
-        !! them, 10,000 or more made filters and joins of 100,000 to 500,000 rows slower. One reason
-        !! not to vary the number much is that gfortran's OpenMP stops threads when a loop uses
-        !! fewer than the last one, and then has to start them again
+    integer, parameter :: ROWS_EACH = 3000
+        !! The fewest for one thread, so that small dataframes don't use more than 16. With 16
+        !! threads, 5,000 made joins and calculations of 50,000 rows slower
+    integer, parameter :: SEVERAL = 16, ROWS_EACH_OF_MANY = 50000
+        !! Using more than 16 threads needs this many rows for each. Every thread has to wait for
+        !! the slowest at the end of each loop, and the more there are, the likelier it is that
+        !! one gets held up. On a virtual machine with 64 processors, 32 threads were no faster
+        !! than 16 for a million rows, and 48 or more were several times slower
 
   contains
 
@@ -31,14 +34,16 @@ module parallel_mod
         !! How many threads to use for n rows
         integer, intent(in) :: n
         threads_for = 1
-        !$ if (n >= MIN_ROWS .and. .not. omp_in_parallel()) threads_for = min(omp_get_max_threads(), n / ROWS_EACH)
+        !$ if (n >= MIN_ROWS .and. .not. omp_in_parallel()) threads_for = &
+        !$      min(omp_get_max_threads(), n / ROWS_EACH, max(SEVERAL, n / ROWS_EACH_OF_MANY))
     end function
 
     integer function threads_for_blocks(n)
-        !! How many threads to use for n blocks of work that are each big enough for one
+        !! How many threads to use for n blocks of text from a CSV file. They come from a batch of
+        !! 16 MB, which isn't enough to share between more than 16
         integer, intent(in) :: n
         threads_for_blocks = 1
-        !$ if (n > 1 .and. .not. omp_in_parallel()) threads_for_blocks = min(n, omp_get_max_threads())
+        !$ if (n > 1 .and. .not. omp_in_parallel()) threads_for_blocks = min(n, omp_get_max_threads(), SEVERAL)
     end function
 
     pure integer function block_start(n, nblocks, k)
