@@ -829,7 +829,7 @@ module lazy_mod
 
     subroutine prepare_groups(self, group, before, groups, ok)
         !! Work out what to calculate for each batch. ok is false if that isn't possible,
-        !! because a median needs all of the values
+        !! because a median or quantile needs all of the values
         class(lazyframe_t), intent(in) :: self
         integer, intent(in) :: group
         type(dataframe_t), intent(in) :: before       !! What will be grouped, but with no rows
@@ -849,7 +849,7 @@ module lazy_mod
             do k = 1, size(step%expressions)
                 e = step%expressions(k)
                 op = e%tokens(size(e%tokens))%op
-                if (op == OP_MEDIAN) ok = .false.
+                if (op == OP_MEDIAN .or. op == OP_QUANTILE) ok = .false.
                 groups%results(k)%op = op
                 groups%results(k)%first = n + 1
                 if (allocated(inner%tokens)) deallocate(inner%tokens)

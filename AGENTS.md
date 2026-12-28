@@ -26,6 +26,7 @@ Before you finish a change to `src`, run all of the tests with `test` and `test-
 | `src/codes_mod.f90`, `group_mod`, `aggregate_mod`, `join_mod`, `order_mod` | Grouping, joining and sorting |
 | `src/csv_mod.f90`, `csv_reader_mod`, `csv_writer_mod`, `numbers_mod` | CSV files, and converting text to numbers |
 | `src/lazy_mod.f90` | `scan_csv`, for files that are larger than memory |
+| `src/print_mod.f90` | Printing tables |
 | `src/parallel_mod.f90` | How work is shared between threads |
 | `test/suite_*.f90` | The tests, a file for each suite |
 
@@ -45,7 +46,7 @@ Each module starts with a comment about how it works. Read that before you chang
 
 ## Fortran style
 
-- Free form, 4 spaces, and lines of up to about 120 characters. Lower case, apart from `PARAMETERS`.
+- Free form, 4 spaces, and lines of up to about 120 characters. gfortran 11 stops at 132 bytes, and characters like `│` take three. Lower case, apart from `PARAMETERS`.
 - `implicit none` and `private` in every module (apart from `grizzly`), with a `public ::` list. `intent` on every argument.
 - Modules are called `*_mod` and derived types `*_t`, with no exceptions. A type can't have the same name as a variable, so this leaves names like `dataframe` for users.
 - **Kinds** come from `iso_fortran_env`, never from numbers like `real(8)`:
@@ -64,6 +65,7 @@ Grizzly supports gfortran 11 to 16, ifx 2026.0 to 2026.3 and Flang 20 to 23. The
 - **In a parallel region, don't call functions that return an allocatable character.** gfortran shares its length between threads.
 - **Use `schedule(static, 1)` unless the work is very uneven.** With ifx and Flang, a `schedule(dynamic)` loop can skip iterations if it's inside another one. The CSV reader has a few that aren't, which is fine.
 - **Make large local arrays allocatable, not automatic.** ifx and Flang put automatic arrays on the stack, which can overflow.
+- **If gfortran itself crashes** ("internal compiler error"), it might be from a function that returns an array of strings, such as `self%names()`, even if it reports another line. Fill in an array with a loop instead, as `describe` does.
 - **Don't rely on `final` procedures or defined assignment** to look after memory. No gfortran that we support gets those right every time.
 
 If code looks odd, check for a comment before you simplify it, as it might be a workaround.

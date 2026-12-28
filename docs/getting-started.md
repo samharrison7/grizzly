@@ -30,7 +30,7 @@ Then read it and print it. The extra variables are for the later steps:
 
 ```{literalinclude} examples/getting_started.txt
 :language: text
-:lines: 1-8
+:lines: 2-13
 ```
 
 Grizzly works out the type of each column from its values. The missing flow is **null**, which is how a dataframe marks a value that isn't there.
@@ -47,7 +47,7 @@ Add this to the program, before `end program`. It describes the rows that you wa
 
 ```{literalinclude} examples/getting_started.txt
 :language: text
-:lines: 9-13
+:lines: 15-23
 ```
 
 `filter` returns a new dataframe and leaves `df` as it was. The row with the missing flow isn't included, because there's no telling whether it is above 3.
@@ -68,7 +68,7 @@ Write real constants in double precision, such as `0.1_dp`. A plain `0.1` is sin
 
 ```{literalinclude} examples/getting_started.txt
 :language: text
-:lines: 14
+:lines: 24
 ```
 
 ## Summarise groups
@@ -83,7 +83,7 @@ Write real constants in double precision, such as `0.1_dp`. A plain `0.1` is sin
 
 ```{literalinclude} examples/getting_started.txt
 :language: text
-:lines: 15-19
+:lines: 26-34
 ```
 
 ## Next steps

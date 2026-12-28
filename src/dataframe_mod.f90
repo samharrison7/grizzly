@@ -1,11 +1,12 @@
 module dataframe_mod
     !! A dataframe: an ordered set of named columns, all with the same number of rows.
     !! A dataframe owns its columns, so assigning one to another copies the data.
-    use, intrinsic :: iso_fortran_env, only: int8, int32, int64, real32, real64
+    use, intrinsic :: iso_fortran_env, only: int8, int32, int64, real32, real64, output_unit
     use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
     use column_mod
     use datetime_mod, only: datetime_t, duration_t, ONE_DAY
-    use expr_mod, only: expr_t, col, unary, OP_COL, OP_SUM, OP_MEAN, OP_MIN, OP_MAX, OP_STD, OP_VAR, OP_MEDIAN
+    use expr_mod, only: expr_t, col, unary, mean, std, min, max, median, quantile, tidy_quantile, OP_COL, OP_SUM, &
+        OP_MEAN, OP_MIN, OP_MAX, OP_STD, OP_VAR, OP_MEDIAN
     use eval_mod, only: eval_mask, eval_column
     use order_mod, only: sort_rows
     use group_mod, only: plan_t, make_groups, one_group
@@ -13,14 +14,12 @@ module dataframe_mod
     use join_mod, only: match_rows, key_t, JOIN_KINDS
     use csv_writer_mod, only: csv_writer_t, open_writer, write_rows, close_writer
     use parallel_mod, only: threads_for, block_start
+    use print_mod, only: table_t, rows_to_show, page_width, is_style, write_table
     use errors_mod, only: raise, clear_error
     implicit none
     private
 
     public :: dataframe_t, concat, move_column, move_columns, move_frame, stack
-
-    integer, parameter :: MAX_PRINT_ROWS = 20
-        !! Longer dataframes are cut short when printed
 
     type :: ref_t
         type(column_t), pointer :: column => null()
@@ -96,6 +95,13 @@ module dataframe_mod
         procedure :: std => std_of
         procedure :: var => var_of
         procedure :: median => median_of
+        procedure, private :: quantile_r32, quantile_r64
+        generic :: quantile => quantile_r32, quantile_r64
+            !! `df%quantile("flow", 0.9)` is the value that 90% of the others are below
+        procedure :: quartile => quartile_of
+            !! `df%quartile("flow", 1)` is the same as `df%quantile("flow", 0.25)`
+        procedure :: describe
+            !! `print *, df%describe()` shows the count, mean, quartiles and so on of every column
         procedure :: count => count_of
             !! `df%count("flow")` is the number of values that aren't null, as an integer
         procedure, private :: join_one, join_many
@@ -118,6 +124,9 @@ module dataframe_mod
             !! are nulls
         procedure :: write_csv
             !! `call df%write_csv("out.csv")` writes a CSV file
+        procedure :: print => print_df
+            !! `call df%print(rows, width, style, unit)` prints a table. Long ones are cut to the
+            !! first and last rows and columns, unless rows or width are -1. style is box or plain
         procedure, private :: write => write_df
         generic :: write(formatted) => write
     end type
@@ -1331,14 +1340,16 @@ module dataframe_mod
         end if
     end function
 
-    real(real64) function total_of(self, op, name, stat, errmsg) result(x)
-        !! One aggregate of one column. NaN if it's null
+    real(real64) function total_of(self, op, name, stat, errmsg, q) result(x)
+        !! One aggregate of one column, or quantile q if that's present. NaN if it's null
         class(dataframe_t), intent(in) :: self
         integer, intent(in) :: op
         character(*), intent(in) :: name
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
+        real(real64), intent(in), optional :: q
         type(dataframe_t) :: total
+        type(expr_t) :: e
         integer :: j
 
         x = ieee_value(x, ieee_quiet_nan)
@@ -1351,16 +1362,25 @@ module dataframe_mod
                 return
             end if
         end associate
-        total = self%aggregate([unary(op, col(name))], stat, errmsg)
-        if (.not. allocated(total%columns)) return
-        associate (column => total%columns(1))
-            if (column%null_count > 0) return
-            if (allocated(column%i32)) x = real(column%i32(1), real64)
-            if (allocated(column%i64)) x = real(column%i64(1), real64)
-            if (allocated(column%r32)) x = real(column%r32(1), real64)
-            if (allocated(column%r64)) x = column%r64(1)
-            if (allocated(column%bool)) x = merge(1.0_real64, 0.0_real64, column%bool(1))
-        end associate
+        if (present(q)) then
+            e = quantile(col(name), q)
+        else
+            e = unary(op, col(name))
+        end if
+        total = self%aggregate([e], stat, errmsg)
+        if (allocated(total%columns)) x = only_value(total%columns(1))
+    end function
+
+    real(real64) function only_value(column) result(x)
+        !! The first value in a column that isn't text, or NaN if it's null
+        type(column_t), intent(in) :: column
+        x = ieee_value(x, ieee_quiet_nan)
+        if (column%null_count > 0) return
+        if (allocated(column%i32)) x = real(column%i32(1), real64)
+        if (allocated(column%i64)) x = real(column%i64(1), real64)
+        if (allocated(column%r32)) x = real(column%r32(1), real64)
+        if (allocated(column%r64)) x = column%r64(1)
+        if (allocated(column%bool)) x = merge(1.0_real64, 0.0_real64, column%bool(1))
     end function
 
     real(real64) function sum_of(self, name, stat, errmsg)
@@ -1417,6 +1437,115 @@ module dataframe_mod
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
         median_of = total_of(self, OP_MEDIAN, name, stat, errmsg)
+    end function
+
+    real(real64) function quantile_r64(self, name, q, stat, errmsg)
+        class(dataframe_t), intent(in) :: self
+        character(*), intent(in) :: name
+        real(real64), intent(in) :: q
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        quantile_r64 = total_of(self, 0, name, stat, errmsg, q)
+    end function
+
+    real(real64) function quantile_r32(self, name, q, stat, errmsg)
+        class(dataframe_t), intent(in) :: self
+        character(*), intent(in) :: name
+        real(real32), intent(in) :: q
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        quantile_r32 = total_of(self, 0, name, stat, errmsg, tidy_quantile(q))
+    end function
+
+    real(real64) function quartile_of(self, name, n, stat, errmsg)
+        class(dataframe_t), intent(in) :: self
+        character(*), intent(in) :: name
+        integer, intent(in) :: n
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        quartile_of = total_of(self, 0, name, stat, errmsg, n / 4.0_real64)
+    end function
+
+    function describe(self, stat, errmsg) result(out)
+        !! A row for each column. Only numbers have more than the counts
+        class(dataframe_t), intent(in) :: self
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        type(dataframe_t) :: out, totals
+        integer, parameter :: NSTATS = 7
+        character(6), parameter :: NAMES(NSTATS) = ['mean  ', 'std   ', 'min   ', 'q25   ', 'median', 'q75   ', 'max   ']
+        type(expr_t), allocatable :: aggregates(:)
+        type(column_t), allocatable :: columns(:)
+        integer(int64), allocatable :: counts(:), nulls(:)
+        integer, allocatable :: numeric(:)      ! Which columns are numbers
+        real(real64), allocatable :: x(:,:)
+        logical, allocatable :: valid(:,:)
+        character(:), allocatable :: labels(:)
+        character(12), allocatable :: types(:)
+        character(12) :: label
+        integer :: i, j, k
+
+        call clear_error(stat)
+        if (.not. allocated(self%columns)) then
+            call raise('cannot describe a dataframe with no columns', stat, errmsg)
+            return
+        end if
+        numeric = pack([(j, j = 1, self%ncols)], [(any(self%columns(j)%dtype == &
+                       [DT_INT32, DT_INT64, DT_REAL32, DT_REAL64]), j = 1, self%ncols)])
+        allocate(types(self%ncols), counts(self%ncols), nulls(self%ncols))
+        allocate(x(self%ncols, NSTATS), valid(self%ncols, NSTATS))
+        do j = 1, self%ncols
+            types(j) = dtype_name(self%columns(j)%dtype)
+            nulls(j) = self%columns(j)%null_count
+            counts(j) = self%nrows - nulls(j)
+        end do
+        x = 0
+        valid = .false.
+        if (size(numeric) > 0) then
+            ! All together, as that only goes through the rows once for most of them
+            allocate(aggregates(NSTATS * size(numeric)))
+            do i = 1, size(numeric)
+                k = NSTATS * (i - 1)
+                associate (name => self%columns(numeric(i))%name)
+                    aggregates(k+1) = mean(col(name))
+                    aggregates(k+2) = std(col(name))
+                    aggregates(k+3) = min(col(name))
+                    aggregates(k+4) = quantile(col(name), 0.25_real64)
+                    aggregates(k+5) = median(col(name))
+                    aggregates(k+6) = quantile(col(name), 0.75_real64)
+                    aggregates(k+7) = max(col(name))
+                end associate
+            end do
+            do k = 1, size(aggregates)
+                write(label, '(i0)') k
+                aggregates(k)%name = trim(label)
+            end do
+            totals = self%aggregate(aggregates, stat, errmsg)
+            if (.not. allocated(totals%columns)) return
+            do i = 1, size(numeric)
+                do k = 1, NSTATS
+                    associate (total => totals%columns(NSTATS*(i-1) + k))
+                        valid(numeric(i), k) = total%null_count == 0
+                        if (total%null_count == 0) x(numeric(i), k) = only_value(total)
+                    end associate
+                end do
+            end do
+        end if
+
+        allocate(columns(4 + NSTATS))
+        ! Not self%names(), as gfortran 16.2 crashes when it compiles that here
+        allocate(character(len=maxval([(len(self%columns(j)%name), j = 1, self%ncols)])) :: labels(self%ncols))
+        do j = 1, self%ncols
+            labels(j) = self%columns(j)%name
+        end do
+        columns(1) = column_t(labels, 'column')
+        columns(2) = column_t(types, 'type')
+        columns(3) = column_t(counts, 'count')
+        columns(4) = column_t(nulls, 'nulls')
+        do k = 1, NSTATS
+            columns(4+k) = column_t(x(:, k), trim(NAMES(k)), valid=valid(:, k))
+        end do
+        call move_columns(columns, out, stat, errmsg)
     end function
 
     integer function count_of(self, name, stat, errmsg)
@@ -1846,50 +1975,91 @@ module dataframe_mod
         if (len(err) > 0) call raise('writing "'//trim(path)//'": '//err, stat, errmsg)
     end subroutine
 
+    ! ---- Printing ----
+
+    subroutine make_table(self, table, rows, width, plain)
+        !! Choose what to show. Columns are taken from each end in turn, until neither fits
+        class(dataframe_t), intent(in) :: self
+        type(table_t), intent(out) :: table
+        integer, intent(in), optional :: rows, width
+        logical, intent(in) :: plain
+        character(60) :: footer
+        integer :: added, border, first, gap, i, j, last, most, side, total
+        logical :: fits(2)
+
+        table%plain = plain
+        table%rows = rows_to_show(self%nrows, rows)
+        allocate(table%columns(self%ncols))
+        most = page_width(width)
+        border = merge(2, 3, plain)                 ! How much wider a column is than its text
+        gap = border + merge(3, 1, plain)           ! and a gap where there are more columns
+        total = merge(-2, 1, plain)
+        first = 0
+        last = self%ncols + 1
+        fits = .true.                               ! Could the next column from this end fit?
+        do while (last - first > 1 .and. any(fits))
+            side = merge(1, 2, first <= self%ncols - last + 1)
+            if (.not. fits(side)) side = 3 - side
+            j = merge(first + 1, last - 1, side == 1)
+            table%columns(j) = cells_of(self%columns(j), table%rows, plain)
+            added = table%columns(j)%width + border
+            ! There's always at least one column
+            if (total + added + merge(0, gap, last - first == 2) > most .and. first > 0) then
+                fits(side) = .false.
+                cycle
+            end if
+            total = total + added
+            if (side == 1) first = j
+            if (side == 2) last = j
+        end do
+        if (last - first > 1) then
+            table%show = [(i, i = 1, first), 0, (i, i = last, self%ncols)]
+        else
+            table%show = [(i, i = 1, self%ncols)]
+        end if
+
+        write(footer, '(a,i0,a,i0,a)') '[', self%nrows, trim(merge(' row x  ', ' rows x ', self%nrows == 1))//' ', &
+            self%ncols, trim(merge(' column] ', ' columns]', self%ncols == 1))
+        table%footer = trim(footer)
+    end subroutine
+
+    subroutine print_df(self, rows, width, style, unit, stat, errmsg)
+        class(dataframe_t), intent(in) :: self
+        integer, intent(in), optional :: rows, width
+        character(*), intent(in), optional :: style
+        integer, intent(in), optional :: unit
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        type(table_t) :: table
+        character(:), allocatable :: how
+        character(200) :: iomsg
+        integer :: ios, out
+
+        call clear_error(stat)
+        how = 'box'
+        if (present(style)) how = style
+        if (.not. is_style(how)) then
+            call raise('there is no style called "'//how//'". Use box or plain', stat, errmsg)
+            return
+        end if
+        out = output_unit
+        if (present(unit)) out = unit
+        call make_table(self, table, rows, width, how == 'plain')
+        call write_table(table, out, iostat=ios, iomsg=iomsg)
+        if (ios /= 0) call raise('printing: '//trim(iomsg), stat, errmsg)
+    end subroutine
+
     subroutine write_df(self, unit, iotype, v_list, iostat, iomsg)
-        !! Print as an aligned table
+        !! For `print *, df`
         class(dataframe_t), intent(in) :: self
         integer, intent(in) :: unit
         character(*), intent(in) :: iotype
         integer, intent(in) :: v_list(:)
         integer, intent(out) :: iostat
         character(*), intent(inout) :: iomsg
-        character(:), allocatable :: line
-        integer, allocatable :: widths(:)
-        integer :: i, j, nshow
-
-        nshow = min(self%nrows, MAX_PRINT_ROWS)
-        allocate(widths(self%ncols))
-        line = ''
-        do j = 1, self%ncols
-            widths(j) = len(self%columns(j)%name)
-            do i = 1, nshow
-                widths(j) = max(widths(j), len(self%columns(j)%format_value(i)))
-            end do
-            line = line//pad(self%columns(j)%name, widths(j))
-        end do
-        write(unit, '(a,/)', iostat=iostat, iomsg=iomsg) line
-        do i = 1, nshow
-            if (iostat /= 0) return
-            line = ''
-            do j = 1, self%ncols
-                line = line//pad(self%columns(j)%format_value(i), widths(j))
-            end do
-            write(unit, '(a,/)', iostat=iostat, iomsg=iomsg) line
-        end do
-        if (iostat /= 0) return
-        if (nshow < self%nrows) write(unit, '(a,/)', iostat=iostat, iomsg=iomsg) '  ...'
-        if (iostat /= 0) return
-        write(unit, '(a,i0,a,i0,a)', iostat=iostat, iomsg=iomsg) &
-            '[', self%nrows, ' rows x ', self%ncols, ' columns]'
+        type(table_t) :: table
+        call make_table(self, table, plain=.false.)
+        call write_table(table, unit, iotype, iostat, iomsg)
     end subroutine
-
-    pure function pad(s, width) result(t)
-        !! Right-align s, with a gap before it
-        character(*), intent(in) :: s
-        integer, intent(in) :: width
-        character(width + 2) :: t
-        t = repeat(' ', width + 2 - len(s))//s
-    end function
 
 end module

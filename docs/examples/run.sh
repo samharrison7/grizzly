@@ -7,11 +7,11 @@ build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT
 
 sources=()
-for module in errors parallel powers numbers datetime column expr expr_ops eval codes order group aggregate join csv_writer \
+for module in errors parallel print powers numbers datetime column expr expr_ops eval codes order group aggregate join csv_writer \
         dataframe csv_reader csv lazy; do
     sources+=("../../src/${module}_mod.f90")
 done
-for example in getting_started reference; do
+for example in getting_started describe reference; do
     gfortran -g -fcheck=all -fopenmp -J "$build" "${sources[@]}" ../../src/grizzly.f90 \
         "$example.f90" -o "$build/$example"
     "$build/$example" > "$example.txt"

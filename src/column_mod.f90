@@ -12,16 +12,18 @@ module column_mod
     !!
     !! The exception is logicals, which are stored as a Fortran `logical` array rather
     !! than Arrow's bits.
-    use, intrinsic :: iso_fortran_env, only: int8, int32, int64, real32, real64
+    use, intrinsic :: iso_fortran_env, only: int8, int32, int64, real32, real64, output_unit
     use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan, ieee_is_finite
     use datetime_mod
     use errors_mod, only: raise, clear_error
     use parallel_mod, only: threads_for, block_start
+    use print_mod, only: cells_t, table_t, rows_to_show, display_width, cut, is_style, write_table, choose_format, &
+        real_text
     implicit none
     private
 
     public :: column_t, string_column, duration_column, copy_column, dtype_name, is_time, append_validity, stack_column, &
-        unpack_valid
+        unpack_valid, cells_of
 
     integer, parameter, public :: DT_NONE = 0
     integer, parameter, public :: DT_INT32 = 1
@@ -57,6 +59,8 @@ module column_mod
         procedure :: take
         procedure :: take_or_null
         procedure :: format_value
+        procedure :: print => print_column
+            !! `call column%print(rows, style, unit)` prints it, with the same options as a dataframe
         procedure, private :: get_i32, get_i64, get_r32, get_r64, get_bool, get_string, get_datetime, get_duration
         generic :: get => get_i32, get_i64, get_r32, get_r64, get_bool, get_string, get_datetime, get_duration
         procedure, private :: write => write_column
@@ -944,6 +948,92 @@ module column_mod
         s = trim(adjustl(tmp))
     end function
 
+    function cells_of(self, rows, plain) result(cells)
+        !! Some rows of a column as text for a table. Row 0 stands for some that are left out
+        class(column_t), intent(in) :: self
+        integer, intent(in) :: rows(:)
+        logical, intent(in) :: plain
+        type(cells_t) :: cells
+        real(real64), allocatable :: x(:)
+        integer :: k, decimals
+        logical :: is_real, scientific
+
+        is_real = self%dtype == DT_REAL32 .or. self%dtype == DT_REAL64
+        cells%right = is_real .or. any(self%dtype == [DT_INT32, DT_INT64, DT_DURATION])
+        cells%name%s = cut(self%name, plain)
+        cells%dtype%s = dtype_name(self%dtype)
+        cells%width = display_width(cells%name%s)
+        if (.not. plain) cells%width = max(cells%width, len(cells%dtype%s))
+        if (any(rows == 0)) cells%width = max(cells%width, merge(3, 1, plain))
+        allocate(cells%rows(size(rows)))
+
+        if (is_real) then
+            allocate(x(size(rows)), source=0.0_real64)      ! Zeros don't affect the format
+            do k = 1, size(rows)
+                if (rows(k) == 0) cycle
+                if (self%dtype == DT_REAL32) x(k) = self%r32(rows(k))
+                if (self%dtype == DT_REAL64) x(k) = self%r64(rows(k))
+            end do
+            call choose_format(x, decimals, scientific)
+        end if
+        do k = 1, size(rows)
+            if (rows(k) == 0) cycle
+            if (.not. self%is_valid(rows(k))) then
+                call cells%set(k, 'null')
+            else if (is_real) then
+                call cells%set(k, real_text(x(k), decimals, scientific))
+            else if (self%dtype == DT_STRING) then
+                call cells%set(k, cut(self%chars(self%offsets(rows(k))+1:self%offsets(rows(k)+1)), plain))
+            else
+                call cells%set(k, self%format_value(rows(k)))
+            end if
+        end do
+    end function
+
+    subroutine make_table(self, table, rows, plain)
+        !! A table with only this column
+        class(column_t), intent(in) :: self
+        type(table_t), intent(out) :: table
+        integer, intent(in), optional :: rows
+        logical, intent(in) :: plain
+        character(20) :: n
+
+        table%plain = plain
+        table%rows = rows_to_show(self%nrows, rows)
+        table%show = [1]
+        allocate(table%columns(1))
+        table%columns(1) = cells_of(self, table%rows, plain)
+        write(n, '(i0)') self%nrows
+        table%footer = '['//trim(n)//' rows]'
+        if (self%nrows == 1) table%footer = '[1 row]'
+    end subroutine
+
+    subroutine print_column(self, rows, style, unit, stat, errmsg)
+        class(column_t), intent(in) :: self
+        integer, intent(in), optional :: rows
+        character(*), intent(in), optional :: style
+        integer, intent(in), optional :: unit
+        integer, intent(out), optional :: stat
+        character(*), intent(inout), optional :: errmsg
+        type(table_t) :: table
+        character(:), allocatable :: how
+        character(200) :: iomsg
+        integer :: ios, out
+
+        call clear_error(stat)
+        how = 'box'
+        if (present(style)) how = style
+        if (.not. is_style(how)) then
+            call raise('there is no style called "'//how//'". Use box or plain', stat, errmsg)
+            return
+        end if
+        out = output_unit
+        if (present(unit)) out = unit
+        call make_table(self, table, rows, how == 'plain')
+        call write_table(table, out, iostat=ios, iomsg=iomsg)
+        if (ios /= 0) call raise('printing: '//trim(iomsg), stat, errmsg)
+    end subroutine
+
     subroutine write_column(self, unit, iotype, v_list, iostat, iomsg)
         class(column_t), intent(in) :: self
         integer, intent(in) :: unit
@@ -951,15 +1041,9 @@ module column_mod
         integer, intent(in) :: v_list(:)
         integer, intent(out) :: iostat
         character(*), intent(inout) :: iomsg
-        integer :: i
-
-        write(unit, '(a,/)', iostat=iostat, iomsg=iomsg) self%name
-        do i = 1, self%nrows
-            if (iostat /= 0) return
-            write(unit, '(a,/)', iostat=iostat, iomsg=iomsg) self%format_value(i)
-        end do
-        if (iostat /= 0) return
-        write(unit, '(a)', iostat=iostat, iomsg=iomsg) 'dtype: '//dtype_name(self%dtype)
+        type(table_t) :: table
+        call make_table(self, table, plain=.false.)
+        call write_table(table, unit, iotype, iostat, iomsg)
     end subroutine
 
 end module

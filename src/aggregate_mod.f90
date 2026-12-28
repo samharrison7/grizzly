@@ -85,7 +85,7 @@ module aggregate_mod
             if (from(k) == 0) then
                 call finish_counts(plan, sizes, out(k))
             else
-                call finish(ops(k), inputs(from(k)), plan, sizes, out(k), err)
+                call finish(aggregates(k)%tokens(size(aggregates(k)%tokens)), inputs(from(k)), plan, sizes, out(k), err)
                 if (len(err) > 0) return
             end if
             out(k)%name = name
@@ -110,6 +110,12 @@ module aggregate_mod
             end if
             from(k) = 0
             if (ops(k) == OP_ROW_COUNT) return
+            if (ops(k) == OP_QUANTILE) then
+                if (.not. (e%tokens(n)%r >= 0 .and. e%tokens(n)%r <= 1)) then
+                    err = 'a quantile must be from 0 to 1, such as 0.25, and a quartile from 0 to 4'
+                    return
+                end if
+            end if
 
             do j = 1, ninputs
                 if (same_tokens(inputs(j)%tokens, e%tokens(:n-1))) exit
@@ -134,8 +140,24 @@ module aggregate_mod
             return
         end if
         name = op_name(e%tokens(size(e%tokens))%op)
+        if (e%tokens(size(e%tokens))%op == OP_QUANTILE) name = quantile_name(e%tokens(size(e%tokens))%r)
         if (size(e%tokens) /= 2) return
         if (e%tokens(1)%op == OP_COL) name = e%tokens(1)%s//'_'//name
+    end function
+
+    pure function quantile_name(q) result(name)
+        !! Such as q25 or q99.9, so that several quantiles have different names
+        real(real64), intent(in) :: q
+        character(:), allocatable :: name
+        character(12) :: text
+        integer :: n
+        write(text, '(f12.4)') 100 * q
+        n = len(text)
+        do while (text(n:n) == '0')
+            n = n - 1
+        end do
+        if (text(n:n) == '.') n = n - 1
+        name = 'q'//trim(adjustl(text(:n)))
     end function
 
     pure logical function same_tokens(a, b)
@@ -223,7 +245,7 @@ module aggregate_mod
         name = ''
         if (input%icol > 0) name = input%column%name
         is_real = input%dtype == DT_REAL32 .or. input%dtype == DT_REAL64
-        if (any(op == [OP_SUM, OP_MEAN, OP_STD, OP_VAR, OP_MEDIAN])) then
+        if (any(op == [OP_SUM, OP_MEAN, OP_STD, OP_VAR, OP_MEDIAN, OP_QUANTILE])) then
             ! There's no type for the square of a duration, so there's no variance
             if (input%dtype == DT_STRING .or. is_time(input%dtype) .or. &
                 (input%dtype == DT_DURATION .and. op == OP_VAR)) then
@@ -233,7 +255,7 @@ module aggregate_mod
         end if
 
         ! These need the values to stay in memory
-        if (listed .or. any(op == [OP_FIRST, OP_LAST, OP_MEDIAN])) then
+        if (listed .or. any(op == [OP_FIRST, OP_LAST, OP_MEDIAN, OP_QUANTILE])) then
             call make_column(columns, nrows, input, err)
             if (len(err) > 0) return
         end if
@@ -869,9 +891,9 @@ module aggregate_mod
         !$omp end parallel do
     end subroutine
 
-    subroutine finish(op, a, plan, sizes, out, err)
+    subroutine finish(token, a, plan, sizes, out, err)
         !! Make the column for one aggregate
-        integer, intent(in) :: op
+        type(token_t), intent(in) :: token
         type(input_t), intent(in), target :: a
         type(plan_t), intent(in) :: plan
         integer, intent(in), target :: sizes(:,:)
@@ -881,8 +903,9 @@ module aggregate_mod
         integer, allocatable :: rows(:)
         logical, allocatable :: keep(:)
         character(:), allocatable :: name
-        integer :: fewest, g, i, m, nt, missing
+        integer :: fewest, g, i, m, nt, op, missing
 
+        op = token%op
         n => sizes
         if (allocated(a%n)) n => a%n
         m = size(plan%order)
@@ -952,9 +975,9 @@ module aggregate_mod
                 if (op == OP_STD) out%r64(i) = sqrt(out%r64(i))
             end do
             !$omp end parallel do
-        case (OP_MEDIAN)
+        case (OP_MEDIAN, OP_QUANTILE)
             out%dtype = DT_REAL64
-            call medians(plan, a, n, out%r64)
+            call quantiles(plan, a, n, merge(0.5_real64, token%r, op == OP_MEDIAN), out%r64)
         case (OP_MIN, OP_MAX)
             out%dtype = a%dtype
             if (allocated(a%rmin)) then
@@ -1123,13 +1146,17 @@ module aggregate_mod
 
     end subroutine
 
-    ! ---- Medians ----
+    ! ---- Quantiles ----
+    !
+    ! These interpolate between the two nearest values, like the defaults in NumPy, Pandas and R.
+    ! A median is the 0.5 quantile
 
-    subroutine medians(plan, a, n, x)
+    subroutine quantiles(plan, a, n, q, x)
         !! NaN if there are any NaNs in the group
         type(plan_t), intent(in) :: plan
         type(input_t), intent(in), target :: a
         integer, intent(in) :: n(:,:)       !! The first column is how many values aren't null
+        real(real64), intent(in) :: q
         real(real64), allocatable, intent(out) :: x(:)
         real(real64), allocatable, target :: tmp(:)
         real(real64), pointer, contiguous :: values(:)
@@ -1139,7 +1166,7 @@ module aggregate_mod
 
         call as_reals(a%column, tmp, values)
         if (.not. allocated(plan%group)) then
-            x = [median_of_all(a%column, values, n(1, 1))]
+            x = [quantile_of_all(a%column, values, n(1, 1), q)]
             return
         end if
 
@@ -1188,37 +1215,62 @@ module aggregate_mod
         !$omp parallel do private(g) num_threads(plan%nthreads)
         do i = 1, size(plan%order)
             g = plan%order(i)
-            x(i) = median_of(listed(start(g):start(g+1)-1))
+            x(i) = quantile_of(listed(start(g):start(g+1)-1), q)
         end do
         !$omp end parallel do
     end subroutine
 
-    real(real64) function median_of(x) result(middle)
-        !! The median of an array, which is put in a different order
-        real(real64), contiguous, intent(inout) :: x(:)
-        integer :: half
-        middle = 0
-        if (size(x) == 0) return
-        if (any(x /= x)) then
-            middle = ieee_value(1.0_real64, ieee_quiet_nan)
-            return
-        end if
-        half = size(x)/2 + 1
-        call select_kth(x, half)
-        middle = x(half)
-        if (mod(size(x), 2) == 0) middle = 0.5_real64*middle + 0.5_real64*maxval(x(:half-1))
+    pure subroutine find_rank(n, q, k, part)
+        !! Quantile q of n sorted values is at position k, plus `part` of the way to the next
+        integer, intent(in) :: n
+        real(real64), intent(in) :: q
+        integer, intent(out) :: k
+        real(real64), intent(out) :: part
+        real(real64) :: position
+        position = q * (n - 1)
+        k = int(position) + 1
+        part = position - (k - 1)
+        if (k < n) return
+        k = n
+        part = 0
+    end subroutine
+
+    pure real(real64) function between_values(a, b, part)
+        !! The value that's `part` of the way from a to b
+        real(real64), intent(in) :: a, b, part
+        between_values = a
+        if (b > a) between_values = (1 - part)*a + part*b       ! If they're equal, rounding could change it
     end function
 
-    real(real64) function median_of_all(column, values, n) result(middle)
-        !! The median of a whole column. A sample gives two values that it's almost certainly
+    real(real64) function quantile_of(x, q) result(value)
+        !! A quantile of an array, which is put in a different order
+        real(real64), contiguous, intent(inout) :: x(:)
+        real(real64), intent(in) :: q
+        real(real64) :: part
+        integer :: k
+        value = 0
+        if (size(x) == 0) return
+        if (any(x /= x)) then
+            value = ieee_value(1.0_real64, ieee_quiet_nan)
+            return
+        end if
+        call find_rank(size(x), q, k, part)
+        call select_kth(x, k)
+        value = x(k)
+        if (part > 0) value = between_values(value, minval(x(k+1:)), part)
+    end function
+
+    real(real64) function quantile_of_all(column, values, n, q) result(value)
+        !! A quantile of a whole column. A sample gives two values that it's almost certainly
         !! between. Then it only takes one pass, shared between threads, to count the values below
         !! those and list the few that are between them
         type(column_t), intent(in) :: column
         real(real64), contiguous, intent(in) :: values(:)
         integer, intent(in) :: n            !! How many aren't null
+        real(real64), intent(in) :: q
         integer, parameter :: SAMPLE = 16384, MARGIN = SAMPLE / 50
         real(real64), allocatable :: some(:), between(:), listed(:)
-        real(real64) :: lo, hi
+        real(real64) :: lo, hi, part
         integer :: counts(5), i, k, m, nblocks, p, a, z, total
         integer, allocatable :: before(:)
 
@@ -1231,7 +1283,7 @@ module aggregate_mod
                 k = k + 1
                 some(k) = values(i)
             end do
-            middle = median_of(some)
+            value = quantile_of(some, q)
             return
         end if
 
@@ -1243,17 +1295,20 @@ module aggregate_mod
             k = k + 1
             some(k) = values(i)
             if (values(i) /= values(i)) then
-                middle = values(i)
+                value = values(i)
                 return
             end if
         end do
-        lo = 0
-        hi = 0
-        if (k > 0) then
-            i = max(1, k/2 - MARGIN)
+        ! Near either end, there's no limit on that side
+        lo = ieee_value(1.0_real64, ieee_negative_inf)
+        hi = ieee_value(1.0_real64, ieee_positive_inf)
+        i = int(q * k) - MARGIN
+        if (i >= 1) then
             call select_kth(some(:k), i)
             lo = some(i)
-            i = min(k, k/2 + MARGIN)
+        end if
+        i = int(q * k) + MARGIN
+        if (i <= k) then
             call select_kth(some(:k), i)
             hi = some(i)
         end if
@@ -1269,12 +1324,12 @@ module aggregate_mod
         end do
         !$omp end parallel do
         if (sum(counts) /= n) then          ! NaNs aren't in any of the counts
-            middle = ieee_value(1.0_real64, ieee_quiet_nan)
+            value = ieee_value(1.0_real64, ieee_quiet_nan)
             return
         end if
-        k = n/2 + 1
+        call find_rank(n, q, k, part)
         total = counts(1) + counts(2)
-        if (n/2 + mod(n, 2) <= counts(1) .or. k > n - counts(5)) then
+        if (k <= counts(1) .or. k + merge(1, 0, part > 0) > n - counts(5)) then
             ! The sample was misleading, so do it the slow way
             k = 0
             do i = 1, m
@@ -1282,7 +1337,7 @@ module aggregate_mod
                 k = k + 1
                 listed(k) = values(i)
             end do
-            middle = median_of(listed(:n))
+            value = quantile_of(listed(:n), q)
             return
         end if
         allocate(between(counts(3)))
@@ -1292,8 +1347,8 @@ module aggregate_mod
             between(i+1:i+before(p+1)) = listed(a+1:a+before(p+1))
             i = i + before(p+1)
         end do
-        middle = ranked(k)
-        if (mod(n, 2) == 0) middle = 0.5_real64*middle + 0.5_real64*ranked(k - 1)
+        value = ranked(k)
+        if (part > 0) value = between_values(value, ranked(k + 1), part)
 
       contains
 

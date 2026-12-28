@@ -70,6 +70,8 @@ These are for use in [`group_by`](dataframe.md#group_by) and [`aggregate`](dataf
 | `sum(a)` | Sum. Zero if every value is null |
 | `mean(a)` | Mean |
 | `median(a)` | Median |
+| `quantile(a, q)` | The value that a fraction `q` of the others are below, such as `0.9` for the 90th percentile |
+| `quartile(a, n)` | The same as `quantile(a, n/4)`: 1 is the first quartile, 2 the median and 3 the third quartile |
 | `min(a)`, `max(a)` | Smallest and largest values, ignoring NaN |
 | `std(a)`, `var(a)` | Standard deviation and variance, dividing by n − 1. Null if there are fewer than two values |
 | `count(a)` | Number of values that aren't null |
@@ -77,6 +79,8 @@ These are for use in [`group_by`](dataframe.md#group_by) and [`aggregate`](dataf
 | `row_count()` | Number of rows, including nulls |
 
 All except the last two rows of the table ignore nulls. Strings and dates only work with `min`, `max`, `count`, `first_value` and `last_value`. Durations work with everything except `var`.
+
+If a quantile falls between two values, it's worked out from how far it is between them: the 0.25 quantile of 1, 2, 3 and 4 is 1.75. NumPy, Pandas and R do the same unless you ask for something else, but Polars gives the nearest value. The names of the results are like `flow_q25` and `flow_q99.9`, and `q` can be single or double precision.
 
 ## Naming results
 

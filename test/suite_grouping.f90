@@ -25,7 +25,10 @@ module suite_grouping
             new_unittest('group_by_many_strings', test_group_by_many_strings), &
             new_unittest('aggregate', test_aggregate), &
             new_unittest('aggregate_large', test_aggregate_large), &
-            new_unittest('single_values', test_single_values)]
+            new_unittest('single_values', test_single_values), &
+            new_unittest('quantiles', test_quantiles), &
+            new_unittest('quantiles_large', test_quantiles_large), &
+            new_unittest('describe', test_describe)]
     end subroutine
 
     subroutine test_group_by(error)
@@ -520,6 +523,136 @@ module suite_grouping
         df = df%filter(col('id') > 100)
         call check(error, ieee_is_nan(df%mean('flow')) .and. ieee_is_nan(df%max('id')) .and. df%sum('id') == 0, &
                    'nothing to summarise')
+    end subroutine
+
+    subroutine test_quantiles(error)
+        type(error_type), allocatable, intent(out) :: error
+        type(dataframe_t) :: df, g
+        real(dp), allocatable :: x(:)
+        real(dp) :: y
+        logical, allocatable :: valid(:)
+        integer :: stat
+        character(200) :: msg
+
+        df = example()          ! id is 1 to 4. flow is 0.5, 1.5, null, 3.5
+        call check(error, df%quantile('id', 0.25_dp) == 1.75_dp .and. df%quartile('id', 1) == 1.75_dp, 'interpolate')
+        call check(error, df%quantile('id', 0.0_dp) == 1 .and. df%quartile('id', 4) == 4, 'the ends')
+        call check(error, df%quantile('flow', 0.75) == 2.5_dp, 'ignore nulls')
+        call check(error, df%quantile('flow', 0.5) == df%median('flow'), 'same as the median')
+        call check(error, df%quantile('tidal', 0.5) == 1, 'logicals')
+        df = dataframe_t([column_t([0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100], 'x')])
+        call check(error, df%quantile('x', 0.9) == 90 .and. df%quantile('x', 0.9_dp) == 90, 'single precision')
+
+        df = dataframe_t([column_t([1, 1, 2, 1, 3], 'k'), &
+                          column_t([4.0_dp, 0.0_dp, 7.0_dp, 1.0_dp, 0.0_dp], 'x', valid=[.true., .true., .true., .true., .false.])])
+        g = df%group_by('k', [quantile(col('x'), 0.25), quantile(col('x'), 0.025_dp), quartile(col('x'), 3), &
+                              median(col('x')), quantile(col('x') * 2, 0.999) .as. 'top', quantile(col('x') * 2, 0.5)])
+        call check(error, g%columns(2)%name == 'x_q25' .and. g%columns(3)%name == 'x_q2.5' .and. &
+                   g%columns(4)%name == 'x_q75' .and. g%columns(6)%name == 'top' .and. g%columns(7)%name == 'q50', 'names')
+        call g%get('x_q25', x, valid=valid)
+        call check(error, all(x(:2) == [0.5_dp, 7.0_dp]) .and. .not. valid(3), 'first quartile of groups')
+        call g%get('x_q75', x, valid=valid);    call check(error, all(x(:2) == [2.5_dp, 7.0_dp]), 'third quartile')
+        call g%get('q50', x, valid=valid);      call check(error, all(x(:2) == [2, 14]), 'of an expression')
+
+        df = dataframe_t([column_t([duration_t(hours=1), duration_t(hours=2), duration_t(hours=3)], 'd')])
+        g = df%aggregate([quantile(col('d'), 0.75)])
+        g = g%with_columns([total_minutes(col('d_q75')) .as. 'minutes'])
+        call g%get('minutes', x)
+        call check(error, x(1) == 150, 'durations')
+
+        df = example()
+        g = df%aggregate([quantile(col('id'), 1.5)], stat, msg)
+        call check(error, stat /= 0 .and. index(msg, 'from 0 to 1') > 0, 'out of range')
+        y = df%quartile('id', 5, stat);         call check(error, stat /= 0 .and. ieee_is_nan(y), 'no such quartile')
+        y = df%quantile('river', 0.5, stat);    call check(error, stat /= 0, 'strings')
+        g = df%aggregate([quantile(col('river'), 0.5)], stat); call check(error, stat /= 0, 'strings in aggregate')
+        df = df%filter(col('id') > 100)
+        call check(error, ieee_is_nan(df%quantile('flow', 0.25)), 'no rows')
+    end subroutine
+
+    subroutine test_quantiles_large(error)
+        !! Enough rows for threads and a sample. Compare with sorting everything
+        type(error_type), allocatable, intent(out) :: error
+        integer, parameter :: n = 300001
+        real(dp), parameter :: Q(7) = [0.0_dp, 0.001_dp, 0.25_dp, 0.6_dp, 0.9_dp, 0.9999_dp, 1.0_dp]
+        type(dataframe_t) :: df, sorted, t, g
+        type(expr_t) :: e(size(Q))
+        real(dp), allocatable :: x(:)
+        real(dp) :: want, position
+        logical, allocatable :: valid(:)
+        integer :: i, j, k, m, shape
+        character(40) :: label
+
+        allocate(x(n), valid(n))
+        do j = 1, size(Q)
+            e(j) = quantile(col('x'), Q(j))
+        end do
+        do shape = 1, 5
+            do i = 1, n
+                valid(i) = .true.
+                x(i) = mod(i * 7919_int64, int(n, int64))               ! Each number from 0 to n-1
+                select case (shape)
+                case (2); x(i) = mod(i, 3)                              ! Lots the same
+                case (3)                                                ! A sample gets the wrong idea
+                    x(i) = i
+                    if (mod(i, 18) == 1) x(i) = -i
+                case (4); valid(i) = mod(i, 3) /= 0
+                case (5); valid(i) = mod(i, 1000) == 0                  ! Few are left
+                end select
+            end do
+            df = dataframe_t([column_t(x, 'x', valid), column_t(spread(1, 1, n), 'one')])
+            t = df%aggregate(e)
+            g = df%group_by('one', e)
+            sorted = df%sort('x')
+            m = count(valid)
+            do j = 1, size(Q)
+                position = Q(j) * (m - 1)
+                k = min(int(position) + 1, m - 1)
+                want = sorted%columns(1)%r64(k) + &
+                       (position - (k - 1)) * (sorted%columns(1)%r64(k+1) - sorted%columns(1)%r64(k))
+                write(label, '(a,f0.4,a,i0)') 'quantile ', Q(j), ', data ', shape
+                call check(error, abs(t%columns(j)%r64(1) - want) <= 1e-12_dp * abs(want), trim(label))
+                call check(error, g%columns(j+1)%r64(1) == t%columns(j)%r64(1), trim(label)//' of a group')
+            end do
+        end do
+    end subroutine
+
+    subroutine test_describe(error)
+        type(error_type), allocatable, intent(out) :: error
+        type(dataframe_t) :: df, d
+        character(:), allocatable :: s(:)
+        real(dp), allocatable :: x(:)
+        integer(int64), allocatable :: n(:)
+        logical, allocatable :: valid(:)
+        integer :: stat
+
+        df = example()
+        d = df%describe()
+        call check(error, d%nrows == 4 .and. d%ncols == 11, 'shape')
+        call d%get('column', s);    call check(error, all(s == ['id    ', 'flow  ', 'river ', 'tidal ']), 'column')
+        call d%get('type', s)
+        call check(error, s(2) == 'real64' .and. s(3) == 'string' .and. s(4) == 'logical', 'type')
+        call d%get('count', n);     call check(error, all(n == [4, 3, 4, 4]), 'count')
+        call d%get('nulls', n);     call check(error, all(n == [0, 1, 0, 0]), 'nulls')
+        call d%get('mean', x, valid=valid)
+        call check(error, x(1) == 2.5_dp .and. abs(x(2) - 5.5_dp/3) < 1e-14_dp, 'mean')
+        call check(error, all(valid .eqv. [.true., .true., .false., .false.]), 'only numbers have a mean')
+        call d%get('std', x);       call check(error, abs(x(1) - sqrt(5/3.0_dp)) < 1e-14_dp, 'std')
+        call d%get('min', x);       call check(error, all(x(:2) == [1.0_dp, 0.5_dp]), 'min')
+        call d%get('q25', x);       call check(error, all(x(:2) == [1.75_dp, 1.0_dp]), 'q25')
+        call d%get('median', x);    call check(error, all(x(:2) == [2.5_dp, 1.5_dp]), 'median')
+        call d%get('q75', x);       call check(error, all(x(:2) == [3.25_dp, 2.5_dp]), 'q75')
+        call d%get('max', x);       call check(error, all(x(:2) == [4.0_dp, 3.5_dp]), 'max')
+
+        d = df%select('river,tidal')
+        d = d%describe()
+        call check(error, d%nrows == 2 .and. d%columns(5)%null_count == 2, 'no numbers')
+        d = df%filter(col('id') > 100)
+        d = d%describe()
+        call check(error, d%nrows == 4 .and. d%columns(3)%i64(1) == 0 .and. d%columns(11)%null_count == 4, 'no rows')
+        df = dataframe_t()
+        d = df%describe(stat)
+        call check(error, stat /= 0, 'no columns')
     end subroutine
 
 end module

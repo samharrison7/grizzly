@@ -43,6 +43,19 @@ program example
 end program
 ```
 
+Dataframes print as tables:
+
+```
+┌────────┬───────┬────────┬─────────┐
+│ river  │  site │   flow │ clean   │
+│ string │ int64 │ real64 │ logical │
+├────────┼───────┼────────┼─────────┤
+│ Wye    │     1 │   2.50 │ true    │
+│ Wye    │     3 │   3.50 │ false   │
+└────────┴───────┴────────┴─────────┘
+[2 rows x 4 columns]
+```
+
 Dataframes can also be made from arrays. `valid` is optional, and marks nulls where it is false:
 
 ```fortran
@@ -107,14 +120,17 @@ summary = df%group_by('river', [mean(col('flow')), &
                                 row_count()])
 ```
 
-The columns of `summary` are `river`, `flow_mean`, `double` and `row_count`. Keys can be an array of names or a comma-separated list, such as `'river,site'`. The aggregates are `sum`, `mean`, `median`, `min`, `max`, `std`, `var`, `count`, `first_value`, `last_value` and `row_count`.
+The columns of `summary` are `river`, `flow_mean`, `double` and `row_count`. Keys can be an array of names or a comma-separated list, such as `'river,site'`. The aggregates are `sum`, `mean`, `median`, `quantile`, `quartile`, `min`, `max`, `std`, `var`, `count`, `first_value`, `last_value` and `row_count`.
 
 For totals of the whole dataframe, use `aggregate`, or get a single number from a column:
 
 ```fortran
 totals = df%aggregate([sum(col('flow')), max(col('flow')) .as. 'highest'])      ! One row
 average = df%mean('flow')                                                       ! A real64
+high = df%quantile('flow', 0.9_dp)                                              ! 90th percentile
 ```
+
+`print *, df%describe()` shows the count, mean, standard deviation, quartiles and range of every column.
 
 ### Joining
 
@@ -186,7 +202,7 @@ The dataframe must be a `target`, and the pointer is only usable until the dataf
 - **`filter`** takes an expression or a logical array. Comparisons with null are null, and those rows are dropped. Use `is_null(col('x'))` to find them. Dividing integers gives a real. As usual in Fortran, trailing blanks are ignored when comparing strings.
 - **`sort`** keeps equal rows in order. Nulls are always last, and NaN counts as larger than any number.
 - **`group_by`** gives groups in the order they first appear. Null is a group of its own. Aggregates ignore nulls, except `first_value`, `last_value` and `row_count`; `min` and `max` also ignore NaN. `std` and `var` divide by n-1.
-- **Names:** `use grizzly` brings in some short names: `col`, `lit`, `mean`, `std`, `var`, `median` and `concat`, as well as versions of `sum`, `min`, `max`, `count`, `sqrt`, `exp`, `log`, `log10` and `abs` for columns. Fortran's own versions of those still work as usual. You can't have a variable with one of these names in the same program or procedure as `use grizzly`, but you can rename Grizzly's: `use grizzly, gz_mean => mean`.
+- **Names:** `use grizzly` brings in some short names: `col`, `lit`, `mean`, `std`, `var`, `median`, `quantile`, `quartile` and `concat`, as well as versions of `sum`, `min`, `max`, `count`, `sqrt`, `exp`, `log`, `log10` and `abs` for columns. Fortran's own versions of those still work as usual. You can't have a variable with one of these names in the same program or procedure as `use grizzly`, but you can rename Grizzly's: `use grizzly, gz_mean => mean`.
 - **`read_csv`** makes each column int64, real64, logical, date, datetime or string, whichever fits first. Every value is checked, so a surprise in the last row changes the column's type rather than being an error. Empty fields and `NA` are null. IDs like `007` are read as integers unless you pass `string_columns=['id']`. Use `real_columns=['flow']` for columns that must be real64: they stay real even if they only contain integers or nulls, and anything that isn't a number is an error. `integer_columns`, `logical_columns`, `date_columns` and `datetime_columns` work in the same way. Use `columns=['river', 'flow ']` to only read some of the columns. See also `delimiter`, `has_header` and `null_values`.
 - **Threads:** `read_csv`, `scan_csv`, `write_csv`, `filter`, `with_columns`, `select`, `eval`, `sort`, `group_by`, `aggregate` and `join` use OpenMP to share work between threads, for files over about 0.5 MB and dataframes with at least 50,000 rows. fpm turns this on for you, but check the note on Flang below; with other build systems, compile with `-fopenmp` (`-qopenmp` for ifx; without it, everything still works on one thread). Set the `OMP_NUM_THREADS` environment variable to choose how many threads to use. Results are exactly the same however many there are. If you have OpenMP threads of your own, don't call Grizzly from them with gfortran 15.2 or older, or 16.1: [a bug in those](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=125059) makes threads share dataframes that should be separate.
 - **Errors** stop the program, unless you pass `stat` (and optionally `errmsg`, a fixed-length character variable).

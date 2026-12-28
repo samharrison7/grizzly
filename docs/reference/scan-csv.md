@@ -120,7 +120,7 @@ It can also happen the other way round. Steps are checked against the types from
 |---|---|
 | `collect` without `group_by` or `aggregate` | The rows and columns that are left |
 | `group_by`, `aggregate` | A few numbers for each group |
-| Either of them with `median` | Every row of the columns that are used, after any `filter` |
+| Either of them with `median`, `quantile` or `quartile` | Every row of the columns that are used, after any `filter` |
 | `write_csv` without `group_by` or `aggregate` | A batch of rows |
 
 There's also about 20 to 100 MB for the batch that's being worked on.

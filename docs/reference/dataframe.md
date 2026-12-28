@@ -2,7 +2,7 @@
 
 A dataframe is an ordered set of named columns, all with the same number of rows. It owns its data, so assigning one dataframe to another makes a copy.
 
-`print *, df` shows the first 20 rows. The number of rows and columns are in `df%nrows` and `df%ncols`, and `df%shape` has both.
+`print *, df` shows a dataframe as a table, and [`print`](#print) has more options. The number of rows and columns are in `df%nrows` and `df%ncols`, and `df%shape` has both.
 
 Most functions here give a new dataframe and leave the original alone, which means copying the columns that stay the same. [Changing a dataframe in place](#changing-a-dataframe-in-place) avoids that.
 
@@ -259,7 +259,27 @@ Summarise the whole dataframe. The result has one row, with a column for each [a
 :dedent:
 ```
 
-## sum, mean, min, max, std, var, median and count
+## describe
+
+```fortran
+out = df%describe()
+```
+
+Summarise every column. The result is a dataframe with a row for each one, so you can print it, filter it or write it to a file. It's often wider than the 100 characters that `print *, df%describe()` has room for, so use [`print`](#print) with a larger `width` to see all of it.
+
+```{literalinclude} ../examples/describe.f90
+:start-after: "! describe"
+:end-before: "! end describe"
+:dedent:
+```
+
+```{literalinclude} ../examples/describe.txt
+:language: text
+```
+
+`q25` and `q75` are the first and third [quartiles](expressions.md#aggregates). Columns that aren't numbers only have a `type`, `count` and `nulls`, and the rest is null. `count` doesn't include nulls.
+
+## sum, mean, min, max, std, var, median, quantile, quartile and count
 
 ```fortran
 x = df%mean(name)
@@ -269,7 +289,7 @@ Get a single number from a column. Nulls are ignored.
 
 | Function | Result |
 |---|---|
-| `sum`, `mean`, `min`, `max`, `std`, `var`, `median` | real64. NaN if there's no answer, such as the mean of a column that only has nulls |
+| `sum`, `mean`, `min`, `max`, `std`, `var`, `median`, `quantile`, `quartile` | real64. NaN if there's no answer, such as the mean of a column that only has nulls |
 | `count` | integer: how many values aren't null |
 
 ```{literalinclude} ../examples/reference.f90
@@ -277,6 +297,8 @@ Get a single number from a column. Nulls are ignored.
 :end-before: "! end single"
 :dedent:
 ```
+
+`quantile` and `quartile` need to know which one: `df%quantile('flow', 0.9_dp)` or `df%quartile('flow', 1)`. See [](expressions.md#aggregates) for how they're worked out.
 
 Apart from `count`, these only work on numbers and logicals. For strings, dates and durations, and for an exact `sum` of integers above 2<sup>53</sup>, use `aggregate`. To get several values, one `aggregate` is quicker than calling these one at a time.
 
@@ -334,6 +356,28 @@ Put the rows of several dataframes together, one after another.
 ```
 
 If a column has different types of number, they're converted to one that fits: int64 for integers, and real64 if any are real. Dates become datetimes if any are. A column that's entirely null, as you get from an empty column in a CSV file, fits any type. Any other mixture, such as strings and numbers, is an error.
+
+## print
+
+```fortran
+print *, df
+call df%print(rows=50, width=200)
+```
+
+Shows the dataframe as a table. `print *, df` leaves a blank line first, and `call df%print()` doesn't. Both leave out the middle of a large dataframe, and mark the gap with `…`.
+
+| Argument | Type | Meaning |
+|---|---|---|
+| `rows` | integer, optional | The most rows to show. Use -1 for all of them. The default is up to 20, or the first and last 5 if there are more |
+| `width` | integer, optional | The most characters in a line. Use -1 for no limit. The default is the `COLUMNS` environment variable if that's set, or 100 |
+| `style` | character, optional | `'box'` (the default), or `'plain'` for no lines or types. Use that if `│` and `…` don't show properly |
+| `unit` | integer, optional | Print to this unit, such as an open file, rather than the screen |
+
+- **Reals** in a column all have the same number of decimals: enough for 6 significant figures of the largest, and at least 3 of the smallest. Use `get` or `write_csv` for exact values. Columns with very large or small values are shown like `1.5e+20`.
+- **Text** over 30 characters is cut short. New lines are shown as `\n` and tabs as `\t`.
+- **Emoji and wide characters**, such as Chinese, can put the lines slightly out.
+
+To print a single column, use `call df%columns(2)%print()`. That takes the same arguments, apart from `width`.
 
 ## write_csv
 

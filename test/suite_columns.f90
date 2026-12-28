@@ -1,7 +1,7 @@
 module suite_columns
     !! Columns, and dataframes made from them
     use, intrinsic :: iso_fortran_env, only: int8, int32, int64, sp => real32, dp => real64
-    use, intrinsic :: ieee_arithmetic, only: ieee_is_nan
+    use, intrinsic :: ieee_arithmetic, only: ieee_is_nan, ieee_negative_inf, ieee_quiet_nan, ieee_value
     use testdrive, only: error_type, new_unittest, unittest_type
     use grizzly
     use helpers, only: check, example, from_csv, identical, ids, same, LF
@@ -20,6 +20,7 @@ module suite_columns
             new_unittest('get_errors', test_get_errors), &
             new_unittest('view', test_view), &
             new_unittest('print', test_print), &
+            new_unittest('print_reals', test_print_reals), &
             new_unittest('dataframe_errors', test_dataframe_errors), &
             new_unittest('names', test_names), &
             new_unittest('in_place', test_in_place), &
@@ -131,12 +132,143 @@ module suite_columns
         call df%view('nope', i, stat=stat);   call check(error, stat /= 0, 'view missing column')
     end subroutine
 
+    function printed(df, rows, width, style) result(text)
+        !! What df%print writes, with | instead of the vertical lines
+        type(dataframe_t), intent(in) :: df
+        integer, intent(in), optional :: rows, width
+        character(*), intent(in), optional :: style
+        character(:), allocatable :: text
+        character(1000) :: line
+        integer :: unit, ios, i
+        open(newunit=unit, file='grizzly_print.txt', status='replace', recl=1000)
+        if (present(width)) then
+            call df%print(rows, width, style, unit)
+        else
+            call df%print(rows, 100, style, unit)
+        end if
+        rewind(unit)
+        text = ''
+        do
+            read(unit, '(a)', iostat=ios) line
+            if (ios /= 0) exit
+            do
+                i = index(line, '│')
+                if (i == 0) exit
+                line = line(:i-1)//'|'//line(i+len('│'):)
+            end do
+            text = text//trim(line)//LF
+        end do
+        close(unit, status='delete')
+    end function
+
     subroutine test_print(error)
         type(error_type), allocatable, intent(out) :: error
-        type(dataframe_t) :: df
+        type(dataframe_t) :: df, wide
+        character(:), allocatable :: text
+        character(80) :: name
+        integer :: stat, i, unit
+
         df = example()
-        print *, df
+        text = printed(df)
+        call check(error, text == &
+          '┌───────┬────────┬────────┬─────────┐'//LF// &
+          '|    id |   flow | river  | tidal   |'//LF// &
+          '| int32 | real64 | string | logical |'//LF// &
+          '├───────┼────────┼────────┼─────────┤'//LF// &
+          '|     1 |    0.5 | Thames | true    |'//LF// &
+          '|     2 |    1.5 | Wye    | false   |'//LF// &
+          '|     3 |   null | Severn | true    |'//LF// &
+          '|     4 |    3.5 | Wye    | true    |'//LF// &
+          '└───────┴────────┴────────┴─────────┘'//LF// &
+          '[4 rows x 4 columns]'//LF, 'a whole table: '//LF//text)
+        text = printed(df, rows=3, width=19, style='plain')
+        call check(error, text == &
+          ' id  ...  tidal'//LF// &
+            '  1  ...  true'//LF// &
+            '  2  ...  false'//LF// &
+            '...  ...  ...'//LF// &
+            '  4  ...  true'//LF// &
+            '[4 rows x 4 columns]'//LF, 'cut short, in plain style: '//LF//text)
+        call check(error, index(printed(df, width=1), '|    id | … |') > 0, 'at least one column')
+
+        ! There's room for b but not the wide column before it
+        wide = dataframe_t([column_t([1], 'a'), column_t(['12345678901234567890'], 'x'), column_t([1], 'b'), &
+                            column_t([1], 'c')])
+        call check(error, index(printed(wide, width=36), '|     a | … |     b |     c |') > 0, 'try both ends')
+
+        wide = dataframe_t([column_t([(i, i=1,21)], 'i')])
+        text = printed(wide)
+        call check(error, index(text, '|     5 |'//LF//'|     … |'//LF//'|    17 |') > 0, 'the first and last rows')
+        call check(error, index(printed(wide, rows=-1), '|    11 |') > 0, 'every row')
+        call check(error, index(printed(wide%filter(col('i') < 21)), '|    11 |') > 0, '20 rows are all shown')
+        call check(error, index(printed(wide%filter(col('i') > 21)), '[0 rows x 1 column]') > 0, 'no rows')
+
+        df = from_csv('s'//LF//'Severn é'//LF//'"two'//LF//'lines"'//LF//'123456789012345678901234567890é'//LF// &
+                      '12345678901234567890123456789é'//LF)
+        text = printed(df)
+        call check(error, index(text, '| Severn é                       |') > 0, 'count characters, not bytes')
+        call check(error, index(text, '| two\nlines                     |') > 0, 'new lines')
+        call check(error, index(text, '| 12345678901234567890123456789… |') > 0, 'cut long text')
+        call check(error, index(text, '| 12345678901234567890123456789é |') > 0, 'only cut what is too long')
+        call check(error, index(printed(df, style='plain'), LF//'123456789012345678901234567...'//LF) > 0, &
+                   'cut long text in plain style')
+
+        call df%print(style='fancy', stat=stat)
+        call check(error, stat /= 0, 'unknown style')
+
+        ! As used in most programs. The name is on the third line, as the first is blank
+        df = example()
+        open(newunit=unit, file='grizzly_print.txt', status='replace', recl=1000)
+        write(unit, *) df
+        write(unit, *) df%columns(2)
+        rewind(unit)
+        read(unit, '(//,a)') name
+        call check(error, index(name, '│    id │') == 1, 'write(unit, *)')
+        close(unit, status='delete')
         print *, df%columns(2)
+    end subroutine
+
+    subroutine test_print_reals(error)
+        !! All of a column has the same number of decimals
+        type(error_type), allocatable, intent(out) :: error
+        character(:), allocatable :: text
+        text = numbers([2.5_dp, 7.25_dp, 0.0_dp])
+        call check(error, text == '2.50 7.25 0.00', 'as many as needed: '//text)
+        text = numbers([1.0_dp, 20.0_dp, -3.0_dp])
+        call check(error, text == '1.0 20.0 -3.0', 'always one: '//text)
+        text = numbers([1234567.891_dp, 1.0_dp])
+        call check(error, text == '1234567.9 1.0', 'large: '//text)
+        text = numbers([1234.5678_dp, 0.123456_dp])
+        call check(error, text == '1234.568 0.123', 'different sizes: '//text)
+        text = numbers([999999.96_dp, 1.0_dp])
+        call check(error, text == '1000000.0 1.0', 'rounded up: '//text)
+        text = numbers([1.5e20_dp, -1.0_dp])
+        call check(error, text == '1.5e+20 -1.0e+00', 'very large: '//text)
+        text = numbers([1e-300_dp, 0.0_dp])
+        call check(error, text == '1e-300 0e+00', 'very small: '//text)
+        text = numbers([huge(1.0_dp), 1.0_dp])
+        call check(error, text == '1.79769e+308 1.00000e+00', 'the largest: '//text)
+        text = numbers([ieee_value(1.0_dp, ieee_quiet_nan), ieee_value(1.0_dp, ieee_negative_inf), 0.5_dp])
+        call check(error, text == 'NaN -Infinity 0.5', 'not finite: '//text)
+
+      contains
+
+        function numbers(x) result(text)
+            !! The values as they're printed, with one space between them
+            real(dp), intent(in) :: x(:)
+            character(:), allocatable :: text, all
+            integer :: i, k
+            all = printed(dataframe_t([column_t(x, 'x')]), style='plain')
+            all = all(index(all, LF)+1:index(all, '[')-1)
+            text = ''
+            do i = 1, size(x)
+                k = index(all, LF)
+                text = text//trim(adjustl(all(:k-1)))//' '
+                all = all(k+1:)
+            end do
+            text = trim(text)
+        end function
+
     end subroutine
 
     subroutine test_dataframe_errors(error)

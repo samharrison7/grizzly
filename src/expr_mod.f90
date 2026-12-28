@@ -10,7 +10,8 @@ module expr_mod
     private
 
     public :: expr_t, token_t, col, lit, is_null, is_not_null, unary, binary, op_name
-    public :: sum, mean, min, max, count, std, var, median, first_value, last_value, row_count
+    public :: tidy_quantile
+    public :: sum, mean, min, max, count, std, var, median, quantile, quartile, first_value, last_value, row_count
     public :: sqrt, exp, log, log10, abs
     public :: year_of, month_of, day_of, hour_of, minute_of, second_of, weekday_of, day_of_year, date_of
     public :: total_days, total_hours, total_minutes, total_seconds
@@ -35,8 +36,9 @@ module expr_mod
         !! Durations as reals. The last is only for scans to use
     integer, parameter, public :: OP_SUM = 81, OP_MEAN = 82, OP_MIN = 83, OP_MAX = 84, &
         OP_COUNT = 85, OP_STD = 86, OP_VAR = 87, OP_MEDIAN = 88, OP_FIRST = 89, OP_LAST = 90, &
-        OP_ROW_COUNT = 91
-        !! Aggregates, which must be the last thing in an expression
+        OP_ROW_COUNT = 91, OP_QUANTILE = 92
+        !! Aggregates, which must be the last thing in an expression. The token for a quantile
+        !! has which one it is in r
 
     type :: token_t
         integer :: op = 0
@@ -106,6 +108,16 @@ module expr_mod
 
     interface median
         module procedure median_expr
+    end interface
+
+    interface quantile
+        !! `quantile(col("flow"), 0.9)` is the value that 90% of the others are below
+        module procedure quantile_expr_r32, quantile_expr_r64
+    end interface
+
+    interface quartile
+        !! `quartile(col("flow"), 1)` is the same as `quantile(col("flow"), 0.25)`
+        module procedure quartile_expr
     end interface
 
     interface first_value
@@ -311,6 +323,36 @@ module expr_mod
         e = unary(OP_MEDIAN, a)
     end function
 
+    function quantile_expr_r64(a, q) result(e)
+        type(expr_t), intent(in) :: a
+        real(real64), intent(in) :: q
+        type(expr_t) :: e
+        e = unary(OP_QUANTILE, a)
+        e%tokens(size(e%tokens))%r = q      ! Checked when it's evaluated
+    end function
+
+    function quantile_expr_r32(a, q) result(e)
+        type(expr_t), intent(in) :: a
+        real(real32), intent(in) :: q
+        type(expr_t) :: e
+        e = quantile_expr_r64(a, tidy_quantile(q))
+    end function
+
+    pure real(real64) function tidy_quantile(q)
+        !! 0.9 in single precision is really 0.89999998, which would give a slightly different
+        !! answer, so round it to six decimal places
+        real(real32), intent(in) :: q
+        tidy_quantile = q
+        if (abs(q) <= 1) tidy_quantile = nint(q * 1e6_real64) / 1e6_real64
+    end function
+
+    function quartile_expr(a, n) result(e)
+        type(expr_t), intent(in) :: a
+        integer, intent(in) :: n
+        type(expr_t) :: e
+        e = quantile_expr_r64(a, n / 4.0_real64)
+    end function
+
     function first_expr(a) result(e)
         type(expr_t), intent(in) :: a
         type(expr_t) :: e
@@ -351,6 +393,7 @@ module expr_mod
         case (OP_STD); name = 'std'
         case (OP_VAR); name = 'var'
         case (OP_MEDIAN); name = 'median'
+        case (OP_QUANTILE); name = 'quantile'
         case (OP_FIRST); name = 'first_value'
         case (OP_LAST); name = 'last_value'
         case (OP_ROW_COUNT); name = 'row_count'
