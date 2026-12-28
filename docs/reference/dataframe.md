@@ -1,4 +1,4 @@
-# DataFrame
+# Dataframes
 
 A dataframe is an ordered set of named columns, all with the same number of rows. It owns its data, so assigning one dataframe to another makes a copy.
 
@@ -11,7 +11,7 @@ Everything on this page except `column_t` and `names` also takes [`stat` and `er
 ## Making a dataframe
 
 ```fortran
-df = DataFrame(columns)
+df = dataframe_t(columns)
 column = column_t(data, name, valid)
 ```
 
@@ -31,7 +31,7 @@ Make a dataframe from an array of columns, each made from an array of data. To r
 ```
 
 :::{note}
-`DataFrame([column_t(...), column_t(...)])` works too, but before version 15 gfortran leaks the memory of the temporary columns. Avoid it for large data.
+`dataframe_t([column_t(...), column_t(...)])` works too, but before version 15 gfortran leaks the memory of the temporary columns. Avoid it for large data.
 :::
 
 ## filter
@@ -290,7 +290,7 @@ Add the columns of another dataframe, matching rows that have the same keys.
 
 | Argument | Type | Meaning |
 |---|---|---|
-| `other` | `type(DataFrame)` | The dataframe to join to |
+| `other` | `type(dataframe_t)` | The dataframe to join to |
 | `on` | character, or character array | Key columns, which both dataframes must have. A single string can be a comma-separated list |
 | `how` | character, optional | Which rows to keep, from the table below. Default is `'inner'` |
 | `suffix` | character, optional | Added to the name of a column from `other` if `df` already has one with that name. Default is `'_right'` |
@@ -325,7 +325,7 @@ Put the rows of several dataframes together, one after another.
 
 | Argument | Type | Meaning |
 |---|---|---|
-| `frames` | `type(DataFrame)`, array | Dataframes with the same column names, in any order. The result has the order of the first |
+| `frames` | `type(dataframe_t)`, array | Dataframes with the same column names, in any order. The result has the order of the first |
 
 ```{literalinclude} ../examples/reference.f90
 :start-after: "! concat"

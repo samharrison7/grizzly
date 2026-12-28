@@ -2,7 +2,7 @@ program getting_started
     use, intrinsic :: iso_fortran_env, only: dp => real64
     use grizzly
     implicit none
-    type(DataFrame) :: df, high, summary
+    type(dataframe_t) :: df, high, summary
     real(dp), allocatable :: flow(:)
 
     ! Read

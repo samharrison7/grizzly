@@ -11,6 +11,8 @@ grizzly = { git = "https://github.com/samharrison7/grizzly" }
 
 It works with gfortran (11 to 16), Intel ifx (2026.0 to 2026.3) and LLVM Flang (20 to 23).
 
+If you don't have a compiler, or want to know more about the options for each one, see [](installation.md). To work on Grizzly itself, see [](developers.md).
+
 ## Read a file
 
 Save this as `rivers.csv`. One of the flows is missing:

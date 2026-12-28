@@ -124,7 +124,7 @@ module suite_datetime
 
     subroutine test_csv_types(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         type(datetime_t), allocatable :: t(:)
         logical, allocatable :: valid(:)
         character(200) :: msg
@@ -176,7 +176,7 @@ module suite_datetime
     subroutine test_batches(error)
         !! The types and values mustn't depend on how the file is divided up
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: want, got
+        type(dataframe_t) :: want, got
         integer(int64) :: old_batch, old_block
         integer, parameter :: ODD(4) = [0, 3, 700, 1500]
         integer, parameter :: BATCHES(4) = [100, 1000, 7000, 1000000]
@@ -209,8 +209,8 @@ module suite_datetime
       contains
 
         function collected() result(df)
-            type(DataFrame) :: df
-            type(LazyFrame) :: scan
+            type(dataframe_t) :: df
+            type(lazyframe_t) :: scan
             scan = scan_csv(CSV_FILE)
             df = scan%collect()
         end function
@@ -236,7 +236,7 @@ module suite_datetime
     end subroutine
 
     function events() result(df)
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         df = from_csv('id,date,time,site'//LF// &
                       '1,2024-01-31,2024-01-31 09:30,a'//LF// &
                       '2,2023-12-31,2023-12-31 23:59:59,b'//LF// &
@@ -247,8 +247,8 @@ module suite_datetime
     subroutine test_columns(error)
         !! Making columns, and getting values out of them
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame), target :: df
-        type(DataFrame) :: got
+        type(dataframe_t), target :: df
+        type(dataframe_t) :: got
         type(column_t) :: c, columns(1)
         type(datetime_t), allocatable :: t(:)
         character(:), allocatable :: s(:)
@@ -284,7 +284,7 @@ module suite_datetime
         call df%write_csv(CSV_FILE, delimiter=' ')
         call check(error, identical(read_csv(CSV_FILE, delimiter=' '), df), 'when the delimiter is a blank')
         columns(1) = column_t([datetime_t(1, 1, 1, 0, 0, 0, 1), datetime_t(9999, 12, 31, 23, 59, 59, 999999)], 't')
-        got = DataFrame(columns)
+        got = dataframe_t(columns)
         call got%write_csv(CSV_FILE)
         call check(error, identical(read_csv(CSV_FILE), got), 'the earliest and latest')
         call delete_csv()
@@ -292,7 +292,7 @@ module suite_datetime
 
     subroutine test_compare(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, out
+        type(dataframe_t) :: df, out
         type(datetime_t) :: t
         type(column_t) :: c
         character(:), allocatable :: s(:)
@@ -335,7 +335,7 @@ module suite_datetime
 
     subroutine test_parts(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         type(column_t) :: c, columns(1)
         character(200) :: msg
         integer(int64), allocatable :: k(:)
@@ -369,7 +369,7 @@ module suite_datetime
         do i = 1, 20000
             columns(1)%i64(i) = int(i - 10000, int64) * 5 * ONE_DAY + i
         end do
-        df = DataFrame(columns)
+        df = dataframe_t(columns)
         c = df%eval(100 * month_of(col('t')) + day_of(col('t')))
         call c%get(k)
         ok = .true.
@@ -401,7 +401,7 @@ module suite_datetime
         type(duration_t), allocatable :: got(:)
         type(datetime_t) :: t
         type(datetime_t), allocatable :: times(:)
-        type(DataFrame) :: df, frames(2)
+        type(dataframe_t) :: df, frames(2)
         type(column_t) :: c
         character(:), allocatable :: s(:)
         integer(int64), allocatable :: k(:)
@@ -443,8 +443,8 @@ module suite_datetime
         c = column_t([duration_t(days=-106000000, hours=-1, microseconds=-1)], 'd')
         call check(error, c%format_value(1) == '-106000000d 01:00:00.000001', 'a long time')
 
-        df = DataFrame([column_t([1, 2, 3], 'id'), &
-                        column_t([duration_t(2), duration_t(0), duration_t(hours=-1)], 'd', valid=[.true., .false., .true.])])
+        df = dataframe_t([column_t([1, 2, 3], 'id'), &
+                          column_t([duration_t(2), duration_t(0), duration_t(hours=-1)], 'd', valid=[.true., .false., .true.])])
         call df%get('d', got, valid)
         call check(error, got(1)%days == 2 .and. .not. valid(2), 'from a dataframe')
         call check(error, same(ids(df%sort('d')), [3, 1, 2]), 'sort')
@@ -466,7 +466,7 @@ module suite_datetime
     subroutine test_arithmetic(error)
         !! Calculations on columns
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         type(column_t) :: columns(2), c
         type(datetime_t), allocatable :: times(:)
         type(duration_t) :: day
@@ -563,7 +563,7 @@ module suite_datetime
             columns(2)%i64(i) = columns(1)%i64(i) + 7 * int(i, int64)
         end do
         columns(2)%i64(15000) = 0
-        df = DataFrame(columns)
+        df = dataframe_t(columns)
         c = df%eval((col('end') - col('start')) / 7)
         ok = c%null_count == 0 .and. c%dtype == DT_DURATION
         do i = 1, 20000
@@ -616,8 +616,8 @@ module suite_datetime
     subroutine test_duration_groups(error)
         !! Aggregates of durations, all at once and from a scan
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, out
-        type(LazyFrame) :: scan
+        type(dataframe_t) :: df, out
+        type(lazyframe_t) :: scan
         type(expr_t) :: length, long
         logical, allocatable :: valid(:)
         type(expr_t), allocatable :: e(:)
@@ -690,7 +690,7 @@ module suite_datetime
 
         logical function close_to(a, b)
             !! The means can differ by rounding
-            type(DataFrame), intent(in) :: a, b
+            type(dataframe_t), intent(in) :: a, b
             integer :: j
             close_to = a%ncols == b%ncols .and. a%nrows == b%nrows
             if (.not. close_to) return
@@ -709,7 +709,7 @@ module suite_datetime
     subroutine test_rows(error)
         !! Sorting, grouping and joining
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, out, frames(2)
+        type(dataframe_t) :: df, out, frames(2)
         character(:), allocatable :: s(:)
         integer(int64), allocatable :: n(:)
         character(200) :: msg
@@ -758,8 +758,8 @@ module suite_datetime
 
     subroutine test_scan(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, want
-        type(LazyFrame) :: scan
+        type(dataframe_t) :: df, want
+        type(lazyframe_t) :: scan
         integer(int64) :: old_batch
         character(200) :: msg
         integer :: stat

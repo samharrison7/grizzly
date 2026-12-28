@@ -30,7 +30,7 @@ module suite_expressions
 
     subroutine test_filter(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, out
+        type(dataframe_t) :: df, out
         character(20) :: name
         character(:), allocatable :: s(:)
 
@@ -71,7 +71,7 @@ module suite_expressions
 
     subroutine test_filter_nulls(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         logical, parameter :: T = .true., F = .false.
 
         df = example()
@@ -82,9 +82,9 @@ module suite_expressions
         call check(error, same(ids(df%filter(is_null(col('id')))), [integer ::]), 'is_null without nulls')
 
         ! All nine combinations of true, false and null
-        df = DataFrame([column_t([1, 2, 3, 4, 5, 6, 7, 8, 9], 'id'), &
-                        column_t([T, T, T, F, F, F, T, T, T], 'a', valid=[T, T, T, T, T, T, F, F, F]), &
-                        column_t([T, F, T, T, F, T, T, F, T], 'b', valid=[T, T, F, T, T, F, T, T, F])])
+        df = dataframe_t([column_t([1, 2, 3, 4, 5, 6, 7, 8, 9], 'id'), &
+                          column_t([T, T, T, F, F, F, T, T, T], 'a', valid=[T, T, T, T, T, T, F, F, F]), &
+                          column_t([T, F, T, T, F, T, T, F, T], 'b', valid=[T, T, F, T, T, F, T, T, F])])
         call check(error, same(ids(df%filter(col('a') .and. col('b'))), [1]), '.and. true')
         call check(error, same(ids(df%filter(.not. (col('a') .and. col('b')))), [2, 4, 5, 6, 8]), '.and. false')
         call check(error, same(ids(df%filter(is_null(col('a') .and. col('b')))), [3, 7, 9]), '.and. null')
@@ -97,7 +97,7 @@ module suite_expressions
         !! Conditions are evaluated in blocks of 4096 rows, so check either side of that
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: sizes(*) = [0, 1, 4095, 4096, 4097, 8192, 10001]
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         integer, allocatable :: id(:), n(:)
         real(sp), allocatable :: x(:)
         logical, allocatable :: l(:), valid(:), want(:)
@@ -116,8 +116,8 @@ module suite_expressions
             do i = 1, sizes(k)
                 write(s(i), '(a,i0)') 'k', mod(i, 13)
             end do
-            df = DataFrame([column_t(id, 'id'), column_t(n, 'n'), column_t(x, 'x', valid=valid), &
-                            column_t(l, 'l'), column_t(s, 's', valid=valid)])
+            df = dataframe_t([column_t(id, 'id'), column_t(n, 'n'), column_t(x, 'x', valid=valid), &
+                              column_t(l, 'l'), column_t(s, 's', valid=valid)])
 
             want = n > 50 .and. valid .and. x * 2 + 1 < 6
             call check(error, same(ids(df%filter(col('n') > 50 .and. col('x') * 2 + 1 < 6)), pack(id, want)), &
@@ -142,7 +142,7 @@ module suite_expressions
         !! with literals on both sides and values that are used more than once
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: n = 9001
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         integer :: i
         integer, allocatable :: id(:), a(:)
         real(dp), allocatable :: x(:)
@@ -153,8 +153,8 @@ module suite_expressions
         x = mod(id * 31, 17) / 4.0_dp
         v = mod(id, 7) /= 0
         l = mod(id, 3) == 0
-        df = DataFrame([column_t(id, 'id'), column_t(a, 'i4'), column_t(int(a, int64), 'i8', valid=v), &
-                        column_t(real(x, sp), 'r4', valid=v), column_t(x, 'r8'), column_t(l, 'l', valid=v)])
+        df = dataframe_t([column_t(id, 'id'), column_t(a, 'i4'), column_t(int(a, int64), 'i8', valid=v), &
+                          column_t(real(x, sp), 'r4', valid=v), column_t(x, 'r8'), column_t(l, 'l', valid=v)])
         call check(error, same(ids(df%filter(col('i8') > 50)), pack(id, a > 50 .and. v)), 'int64 column > literal')
         call check(error, same(ids(df%filter(50 > col('i8'))), pack(id, a < 50 .and. v)), 'literal > int64 column')
         call check(error, same(ids(df%filter(50 >= col('i4'))), pack(id, a <= 50)), 'literal >= int32 column')
@@ -185,7 +185,7 @@ module suite_expressions
 
     subroutine test_filter_columns(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, out
+        type(dataframe_t) :: df, out
         logical :: mask(4)
         integer :: stat
         character(200) :: msg
@@ -208,15 +208,15 @@ module suite_expressions
 
       contains
         function two(df) result(out)
-            type(DataFrame), intent(in) :: df
-            type(DataFrame) :: out
+            type(dataframe_t), intent(in) :: df
+            type(dataframe_t) :: out
             out = df%select('river,id')
         end function
     end subroutine
 
     subroutine test_filter_errors(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, out
+        type(dataframe_t) :: df, out
         integer :: stat
         character(200) :: msg
 
@@ -236,7 +236,7 @@ module suite_expressions
     subroutine test_eval(error)
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: n = 200000
-        type(DataFrame) :: df, none
+        type(dataframe_t) :: df, none
         type(column_t) :: c
         type(expr_t) :: empty
         real(dp), allocatable :: x(:)
@@ -247,8 +247,8 @@ module suite_expressions
         integer :: i, stat
         logical, parameter :: T = .true., F = .false.
 
-        df = DataFrame([column_t([1, 2, 3], 'i'), column_t([1.5_dp, 0.0_dp, 4.0_dp], 'x', valid=[T, F, T]), &
-                        column_t(['a ', 'bc', 'd '], 's')])
+        df = dataframe_t([column_t([1, 2, 3], 'i'), column_t([1.5_dp, 0.0_dp, 4.0_dp], 'x', valid=[T, F, T]), &
+                          column_t(['a ', 'bc', 'd '], 's')])
         c = df%eval(col('x') * 2)
         call c%get(x, valid=valid)
         call check(error, c%dtype == DT_REAL64 .and. c%nrows == 3 .and. c%name == '', 'eval gives an unnamed column')
@@ -282,7 +282,7 @@ module suite_expressions
         c = df%eval(col('id') * 2, stat, msg);      call check(error, stat == 0, 'stat is zero if eval works')
 
         ! Enough rows for several threads
-        df = DataFrame([column_t([(i, i=1,n)], 'i'), column_t([(mod(i, 7) /= 0, i=1,n)], 'ok')])
+        df = dataframe_t([column_t([(i, i=1,n)], 'i'), column_t([(mod(i, 7) /= 0, i=1,n)], 'ok')])
         c = df%eval(col('i') * 0.5_dp)
         call c%get(x)
         call check(error, all(x == [(i * 0.5_dp, i=1,n)]), 'eval a large dataframe')
@@ -290,14 +290,14 @@ module suite_expressions
 
     subroutine test_with_columns(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, out, none
+        type(dataframe_t) :: df, out, none
         integer, allocatable :: i4(:)
         integer(int64), allocatable :: i8(:)
         real(dp), allocatable :: x(:)
         character(200) :: msg
         integer :: stat
 
-        df = DataFrame([column_t([1, 2, 3], 'i'), column_t([1.0_dp, 2.0_dp, 4.0_dp], 'x')])
+        df = dataframe_t([column_t([1, 2, 3], 'i'), column_t([1.0_dp, 2.0_dp, 4.0_dp], 'x')])
         out = df%with_columns([col('x') * 2 .as. 'double', col('i') + 1 .as. 'next'])
         call check(error, all(out%shape == [3, 4]) .and. all(df%shape == [3, 2]), 'with_columns shape')
         call check(error, out%column_index('x') == 2 .and. out%column_index('double') == 3 &
@@ -325,14 +325,14 @@ module suite_expressions
 
     subroutine test_with_arrays(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, out, none
+        type(dataframe_t) :: df, out, none
         type(column_t) :: new(2), blank(1)
         real(dp), allocatable :: x(:)
         character(:), allocatable :: s(:)
         character(200) :: msg
         integer :: stat
 
-        df = DataFrame([column_t([1, 2, 3], 'i'), column_t([1.0_dp, 2.0_dp, 4.0_dp], 'x')])
+        df = dataframe_t([column_t([1, 2, 3], 'i'), column_t([1.0_dp, 2.0_dp, 4.0_dp], 'x')])
         new(1) = column_t([5.0_dp, 0.0_dp, 7.0_dp], 'x', valid=[.true., .false., .true.])
         new(2) = column_t(['a', 'b', 'c'], 's')
         out = df%with_columns(new)
@@ -361,7 +361,7 @@ module suite_expressions
 
     subroutine test_maths(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, out
+        type(dataframe_t) :: df, out
         type(column_t) :: c
         real(dp), allocatable :: x(:), y(:)
         integer(int64), allocatable :: k(:)
@@ -369,7 +369,7 @@ module suite_expressions
         integer :: i, stat
 
         x = [(0.001_dp * i, i=1,10000)]     ! More than one block
-        df = DataFrame([column_t(x, 'x'), column_t([(i - 5000, i=1,10000)], 'i')])
+        df = dataframe_t([column_t(x, 'x'), column_t([(i - 5000, i=1,10000)], 'i')])
         c = df%eval(sqrt(col('x')));    call c%get(y);  call check(error, all(y == sqrt(x)), 'sqrt')
         c = df%eval(exp(col('x')));     call c%get(y);  call check(error, all(close_to(y, exp(x))), 'exp')
         c = df%eval(log(col('x')));     call c%get(y);  call check(error, all(close_to(y, log(x))), 'log')
@@ -383,7 +383,7 @@ module suite_expressions
         c = df%eval(col('i') ** 2);     call c%get(k)
         call check(error, c%dtype == DT_INT64 .and. all(k == [((i - 5000)**2, i=1,10000)]), 'integer ** integer')
         c = df%eval(-col('i') ** 2);    call c%get(k);  call check(error, k(1) == -4999**2, 'precedence')
-        out = DataFrame([column_t([1, 2, 4], 'i')])
+        out = dataframe_t([column_t([1, 2, 4], 'i')])
         c = out%eval(col('i') ** (-1)); call c%get(y)
         call check(error, all(y == [1.0_dp, 0.5_dp, 0.25_dp]), 'an integer to a negative power is real')
         c = out%eval(2 ** col('i'));    call c%get(y)
@@ -410,7 +410,7 @@ module suite_expressions
 
     subroutine test_fill_null(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         type(column_t) :: c, columns(2)
         real(dp), allocatable :: x(:)
         integer, allocatable :: k(:)
@@ -433,7 +433,7 @@ module suite_expressions
 
         columns(1) = column_t([1, 2, 3], 'i', valid=[.true., .false., .false.])
         columns(2) = column_t([7, 8, 9], 'j', valid=[.true., .true., .false.])
-        df = DataFrame(columns)
+        df = dataframe_t(columns)
         c = df%eval(fill_null(col('i'), col('j')));         call c%get(k, valid)
         call check(error, c%dtype == DT_INT64 .and. all(k == [1, 8, 0]) .and. &
                    all(valid .eqv. [.true., .true., .false.]), 'a column with nulls')
@@ -441,7 +441,7 @@ module suite_expressions
         call check(error, all(k == [1, 8, 5]), 'one after another')
         columns(1) = column_t([.true., .false.], 'l', valid=[.true., .false.])
         columns(2) = column_t(['ab ', 'cde'], 's', valid=[.false., .true.])
-        df = DataFrame(columns)
+        df = dataframe_t(columns)
         c = df%eval(fill_null(col('l'), .true.));           call c%get(l);  call check(error, all(l), 'logical')
         c = df%eval(fill_null(col('s'), 'none '));          call c%get(s)
         call check(error, all(s == ['none', 'cde ']) .and. c%chars == 'nonecde', 'strings')
@@ -460,7 +460,7 @@ module suite_expressions
         ! Only the last block has nulls, but they must all be real
         k = [(i, i=1,100000)]
         columns(1) = column_t(k, 'i', valid=k < 99999)
-        df = DataFrame(columns(1:1))
+        df = dataframe_t(columns(1:1))
         c = df%eval(fill_null(col('i'), 0.5));              call c%get(x)
         call check(error, all(x(:99998) == k(:99998)) .and. all(x(99999:) == 0.5_dp), 'many rows')
         c = df%eval(fill_null(col('i'), 7_int64));          call c%get(long)

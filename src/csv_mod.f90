@@ -2,7 +2,7 @@ module csv_mod
     !! Read CSV files into dataframes. The work is done by csv_reader_mod.
     use column_mod, only: column_t
     use csv_reader_mod, only: csv_source_t, open_source, read_columns
-    use dataframe_mod, only: DataFrame, move_columns
+    use dataframe_mod, only: dataframe_t, move_columns
     use errors_mod, only: raise, clear_error
     implicit none
     private
@@ -45,7 +45,7 @@ module csv_mod
             !! dates. It is an error if they contain anything else
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         type(csv_source_t) :: source
         type(column_t), allocatable :: read(:)
         character(:), allocatable :: err

@@ -18,7 +18,7 @@ scan = scan_csv(path, delimiter, has_header, null_values, columns, &
                 date_columns, datetime_columns, reread)
 ```
 
-The arguments are the same as for [`read_csv`](read-csv.md), plus `reread`, which is [explained below](#when-the-sample-is-wrong). The result is a `type(LazyFrame)`. This only looks at the first row, to get the column names.
+The arguments are the same as for [`read_csv`](read-csv.md), plus `reread`, which is [explained below](#when-the-sample-is-wrong). The result is a `type(lazyframe_t)`. This only looks at the first row, to get the column names.
 
 ## Adding steps
 
@@ -31,7 +31,7 @@ The arguments are the same as for [`read_csv`](read-csv.md), plus `reread`, whic
 | `scan%aggregate(aggregates)` | Summarise all of the rows, as a single row |
 | `scan%join(other, on, how, suffix)` | Add the columns of a dataframe |
 
-These work like the [dataframe versions](dataframe.md), except that `filter` and `with_columns` only take expressions, not arrays, and `filter` has no `columns`. Each one gives a new `LazyFrame` and leaves the original as it was, so several results can start from the same scan. Fortran doesn't allow `scan%filter(...)%group_by(...)`, so put each step on its own line.
+These work like the [dataframe versions](dataframe.md), except that `filter` and `with_columns` only take expressions, not arrays, and `filter` has no `columns`. Each one gives a new `lazyframe_t` and leaves the original as it was, so several results can start from the same scan. Fortran doesn't allow `scan%filter(...)%group_by(...)`, so put each step on its own line.
 
 Use `select` to filter on a column that you don't want in the result:
 

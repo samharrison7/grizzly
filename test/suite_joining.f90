@@ -31,23 +31,23 @@ module suite_joining
     end subroutine
 
     function flows() result(df)
-        type(DataFrame) :: df
-        df = DataFrame([column_t(['Wye   ', 'Thames', 'Severn', 'Wye   ', 'none  '], 'river', &
-                                 valid=[.true., .true., .true., .true., .false.]), &
-                        column_t([1.0_dp, 2.0_dp, 3.0_dp, 4.0_dp, 5.0_dp], 'flow')])
+        type(dataframe_t) :: df
+        df = dataframe_t([column_t(['Wye   ', 'Thames', 'Severn', 'Wye   ', 'none  '], 'river', &
+                                   valid=[.true., .true., .true., .true., .false.]), &
+                          column_t([1.0_dp, 2.0_dp, 3.0_dp, 4.0_dp, 5.0_dp], 'flow')])
     end function
 
     function rivers() result(df)
-        type(DataFrame) :: df
-        df = DataFrame([column_t([250, 0, 346, 185, 100], 'length', valid=[.true., .false., .true., .true., .true.]), &
-                        column_t(['Wye   ', 'Severn', 'Thames', 'Tweed ', 'none  '], 'river', &
-                                 valid=[.true., .true., .true., .true., .false.]), &
-                        column_t(['W', '-', 'E', 'N', 'x'], 'side', valid=[.true., .false., .true., .true., .true.])])
+        type(dataframe_t) :: df
+        df = dataframe_t([column_t([250, 0, 346, 185, 100], 'length', valid=[.true., .false., .true., .true., .true.]), &
+                          column_t(['Wye   ', 'Severn', 'Thames', 'Tweed ', 'none  '], 'river', &
+                                   valid=[.true., .true., .true., .true., .false.]), &
+                          column_t(['W', '-', 'E', 'N', 'x'], 'side', valid=[.true., .false., .true., .true., .true.])])
     end function
 
     logical function rows_are(df, want)
         !! Is each row of the dataframe the same as this text?
-        type(DataFrame), intent(in) :: df
+        type(dataframe_t), intent(in) :: df
         character(*), intent(in) :: want(:)
         character(:), allocatable :: row
         integer :: i, j
@@ -64,10 +64,10 @@ module suite_joining
 
     subroutine test_kinds(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: a, b, two
+        type(dataframe_t) :: a, b, two
         a = flows()
         b = rivers()
-        a = DataFrame([a%columns(1), column_t([1, 2, 3, 4, 5], 'id')])
+        a = dataframe_t([a%columns(1), column_t([1, 2, 3, 4, 5], 'id')])
         call check(error, rows_are(a%join(b, 'river'), [character(40) :: 'Wye 1 250 W', 'Thames 2 346 E', &
                                    'Severn 3 null null', 'Wye 4 250 W']), 'inner')
         call check(error, rows_are(a%join(b, 'river', how='left'), [character(40) :: 'Wye 1 250 W', 'Thames 2 346 E', &
@@ -93,7 +93,7 @@ module suite_joining
     subroutine test_keys(error)
         !! More than one key, and different types
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: a, b, out
+        type(dataframe_t) :: a, b, out
         real(dp) :: nan
         character(200) :: msg
         integer :: stat
@@ -106,8 +106,8 @@ module suite_joining
         call check(error, rows_are(a%join(b, 'date,site', how='full'), [character(40) :: 'a 2024-01-01 1 20', &
                    'b 2024-01-01 2 null', 'a 2024-01-02 3 10', 'a null 4 null', 'a null null 30', 'b 2024-01-02 null 40']), 'full')
 
-        a = DataFrame([column_t([1, 2, 3], 'k')])
-        b = DataFrame([column_t([3.0_dp, 1.5_dp, 1.0_dp, nan], 'k'), column_t([1, 2, 3, 4], 'y')])
+        a = dataframe_t([column_t([1, 2, 3], 'k')])
+        b = dataframe_t([column_t([3.0_dp, 1.5_dp, 1.0_dp, nan], 'k'), column_t([1, 2, 3, 4], 'y')])
         out = a%join(b, 'k', how='left')
         call check(error, rows_are(out, [character(40) :: '1 3', '2 null', '3 1']) .and. out%columns(1)%dtype == DT_INT32, &
                    'integers with reals')
@@ -139,11 +139,11 @@ module suite_joining
 
     subroutine test_names(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: a, b, out
+        type(dataframe_t) :: a, b, out
         character(200) :: msg
         integer :: stat
-        a = DataFrame([column_t([1, 2], 'id'), column_t([5, 6], 'x')])
-        b = DataFrame([column_t([7, 8], 'x'), column_t([1, 2], 'id'), column_t([9, 9], 'y')])
+        a = dataframe_t([column_t([1, 2], 'id'), column_t([5, 6], 'x')])
+        b = dataframe_t([column_t([7, 8], 'x'), column_t([1, 2], 'id'), column_t([9, 9], 'y')])
         out = a%join(b, 'id')
         call check(error, all(out%names() == ['id     ', 'x      ', 'x_right', 'y      ']), 'default suffix')
         out = a%join(b, 'id', suffix='_2')
@@ -158,7 +158,7 @@ module suite_joining
 
     subroutine test_empty(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: a, b, none, out, nothing
+        type(dataframe_t) :: a, b, none, out, nothing
         character(200) :: msg
         integer :: k, stat
         a = flows()
@@ -174,7 +174,7 @@ module suite_joining
             out = none%join(none, 'river', how=KINDS(k))
             call check(error, out%nrows == 0, 'both empty, '//KINDS(k))
         end do
-        b = DataFrame([column_t([1, 2], 'river', valid=[.false., .false.])])
+        b = dataframe_t([column_t([1, 2], 'river', valid=[.false., .false.])])
         out = a%join(b, 'river', how='left')
         call check(error, identical(out, a), 'a key that is all null fits any type')
         out = a%join(nothing, 'river', stat=stat, errmsg=msg)
@@ -186,7 +186,7 @@ module suite_joining
     subroutine test_random(error)
         !! Compare with checking every pair of rows
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: a, b, out
+        type(dataframe_t) :: a, b, out
         integer, allocatable :: ka(:), kb(:), la(:), lb(:), want(:,:), i1(:), i2(:)
         logical, allocatable :: va(:), vb(:), valid1(:), valid2(:), hit(:)
         real(dp), allocatable :: r(:)
@@ -207,8 +207,8 @@ module suite_joining
             va = r(2*na+2*nb+1:3*na+2*nb) > 0.1_dp
             vb = r(3*na+2*nb+1:) > 0.1_dp
             deallocate(r)
-            a = DataFrame([column_t(ka, 'k', valid=va), column_t(la, 'l'), column_t([(i, i = 1, na)], 'a')])
-            b = DataFrame([column_t([(i, i = 1, nb)], 'b'), column_t(lb, 'l'), column_t(kb, 'k', valid=vb)])
+            a = dataframe_t([column_t(ka, 'k', valid=va), column_t(la, 'l'), column_t([(i, i = 1, na)], 'a')])
+            b = dataframe_t([column_t([(i, i = 1, nb)], 'b'), column_t(lb, 'l'), column_t(kb, 'k', valid=vb)])
             do k = 1, size(KINDS)
                 allocate(want(2, na * nb + na + nb))
                 hit = [(.false., j = 1, nb)]
@@ -256,7 +256,7 @@ module suite_joining
         !! The result must be the same with any number of threads
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: n = 120000, distinct(2) = [500, 90000]
-        type(DataFrame) :: a, b, one(5), many(5)
+        type(dataframe_t) :: a, b, one(5), many(5)
         integer, allocatable :: id(:), key(:), x(:), y(:)
         character(8), allocatable :: s(:)
         character(40) :: label
@@ -272,9 +272,9 @@ module suite_joining
             do i = 1, n
                 write(s(i), '(a,i0)') 'k', key(i)
             end do
-            a = DataFrame([column_t(s, 'key', valid=mod(id, 13) /= 0), column_t(id, 'x')])
+            a = dataframe_t([column_t(s, 'key', valid=mod(id, 13) /= 0), column_t(id, 'x')])
             i = distinct(m) / 2
-            b = DataFrame([column_t(s(:i), 'key', valid=mod(id(:i), 11) /= 0), column_t(key(:i), 'y'), column_t(s(:i), 's')])
+            b = dataframe_t([column_t(s(:i), 'key', valid=mod(id(:i), 11) /= 0), column_t(key(:i), 'y'), column_t(s(:i), 's')])
             do threads = 1, 7, 3
                 !$ call omp_set_num_threads(threads)
                 do k = 1, size(KINDS)
@@ -299,7 +299,7 @@ module suite_joining
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: n = 100000, m = 60000
         integer(int64), parameter :: GAP = 1000003_int64 * 65536
-        type(DataFrame) :: a, b, out, one
+        type(dataframe_t) :: a, b, out, one
         integer(int64), allocatable :: ka(:), kb(:), x(:), y(:)
         integer :: before, copies, i, threads
 
@@ -309,8 +309,8 @@ module suite_joining
         do copies = 1, 2
             kb = [((i - 1) / copies * GAP - 5 * GAP, i = 1, m)]
             if (copies == 1) kb(1) = -huge(kb)          ! The range is too large to calculate
-            a = DataFrame([column_t(ka, 'k'), column_t([(i, i = 1, n)], 'x')])
-            b = DataFrame([column_t(kb, 'k', valid=[(mod(i, 9) /= 0, i = 1, m)]), column_t([(i, i = 1, m)], 'y')])
+            a = dataframe_t([column_t(ka, 'k'), column_t([(i, i = 1, n)], 'x')])
+            b = dataframe_t([column_t(kb, 'k', valid=[(mod(i, 9) /= 0, i = 1, m)]), column_t([(i, i = 1, m)], 'y')])
             do threads = 1, 7, 3
                 !$ call omp_set_num_threads(threads)
                 out = a%join(b, 'k')
@@ -347,8 +347,8 @@ module suite_joining
     subroutine test_scan(error)
         !! The same as with dataframes, whatever the batches
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, sites, want
-        type(LazyFrame) :: scan, step
+        type(dataframe_t) :: df, sites, want
+        type(lazyframe_t) :: scan, step
         character(:), allocatable :: text
         character(40) :: line
         integer(int64) :: old_batch
@@ -401,7 +401,7 @@ module suite_joining
         function from_csv_text(text) result(out)
             !! As from_csv, but without using the same file
             character(*), intent(in) :: text
-            type(DataFrame) :: out
+            type(dataframe_t) :: out
             integer :: unit
             open(newunit=unit, file='grizzly_test2.csv', access='stream', form='unformatted', status='replace')
             write(unit) text
@@ -414,12 +414,12 @@ module suite_joining
     subroutine test_scan_errors(error)
         !! Mistakes are found without needing to read the whole file
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: sites, out
-        type(LazyFrame) :: scan, step
+        type(dataframe_t) :: sites, out
+        type(lazyframe_t) :: scan, step
         character(200) :: msg
         integer :: stat
 
-        sites = DataFrame([column_t([1, 2], 'site'), column_t(['a', 'b'], 'name')])
+        sites = dataframe_t([column_t([1, 2], 'site'), column_t(['a', 'b'], 'name')])
         call write_csv('site,empty,name'//LF//'1,,x'//LF//'2,,y'//LF)
         scan = scan_csv(CSV_FILE)
         step = scan%join(sites, 'site', how='full')
@@ -434,7 +434,7 @@ module suite_joining
         step = scan%join(sites, 'site', how='cross')
         out = step%collect(stat, msg)
         call check(error, stat /= 0 .and. index(msg, 'how must be') > 0, 'how')
-        sites = DataFrame([column_t(['1', '2'], 'site'), column_t([1, 2], 'empty')])
+        sites = dataframe_t([column_t(['1', '2'], 'site'), column_t([1, 2], 'empty')])
         step = scan%join(sites, 'site')
         out = step%collect(stat, msg)
         call check(error, stat /= 0 .and. msg == 'column "site" is int64 in one dataframe and string in another', 'types')

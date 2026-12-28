@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/_static/grizzly-logo-dark.svg">
+  <img alt="Grizzly" src="docs/_static/grizzly-logo.svg" height="120">
+</picture>
+
 # Grizzly - dataframes for Fortran
 
 🐻 Because grizzly bears are faster than pandas and polar bears 🐼🐻‍❄️
@@ -19,6 +24,8 @@ Grizzly can be built using the Fortran Package Manager (fpm). To use Grizzly in 
 grizzly = { git = "https://github.com/samharrison7/grizzly" }
 ```
 
+If you don't have a compiler or fpm, [Pixi](https://pixi.sh) can install them for you. See [Installation](docs/installation.md#without-a-compiler).
+
 ## Usage
 
 ```fortran
@@ -26,7 +33,7 @@ program example
     use, intrinsic :: iso_fortran_env, only: dp => real64
     use grizzly
     implicit none
-    type(DataFrame) :: df, high
+    type(dataframe_t) :: df, high
     real(dp), allocatable :: flow(:)
 
     df = read_csv('rivers.csv')
@@ -42,10 +49,10 @@ Dataframes can also be made from arrays. `valid` is optional, and marks nulls wh
 type(column_t) :: columns(2)
 columns(1) = column_t([1, 2, 3], 'id')
 columns(2) = column_t([0.5_dp, 0.0_dp, 2.5_dp], 'flow', valid=[.true., .false., .true.])
-df = DataFrame(columns)
+df = dataframe_t(columns)
 ```
 
-`DataFrame([column_t(...), column_t(...)])` works too, but before version 15 gfortran leaks the memory of the temporary columns, so avoid it for large data.
+`dataframe_t([column_t(...), column_t(...)])` works too, but before version 15 gfortran leaks the memory of the temporary columns, so avoid it for large data.
 
 ### Calculating new columns
 
@@ -123,7 +130,7 @@ df = df%join(sites, 'site,date', how='left')        ! All rows of df
 `scan_csv` reads a file in batches, and only keeps what's needed for the result:
 
 ```fortran
-type(LazyFrame) :: scan
+type(lazyframe_t) :: scan
 
 scan = scan_csv('big.csv')
 scan = scan%filter(col('flow') > 2.0_dp)
@@ -164,7 +171,7 @@ To filter on columns that you don't need afterwards, choose the ones to keep: `d
 `view` points at the data inside a dataframe, so you can pass it straight to other code. Changing the values changes the dataframe:
 
 ```fortran
-type(DataFrame), target :: df
+type(dataframe_t), target :: df
 real(dp), pointer :: flow(:)
 call df%view('flow', flow)
 flow = flow * 1000
@@ -185,7 +192,7 @@ The dataframe must be a `target`, and the pointer is only usable until the dataf
 - **Errors** stop the program, unless you pass `stat` (and optionally `errmsg`, a fixed-length character variable).
 - **Compilers:** gfortran (11 to 16), Intel ifx (2026.0 to 2026.3) and LLVM Flang (20 to 23) are supported, and tested on Linux. With fpm:
   - **ifx** also needs Intel's C compiler, `icx`, to be installed. Add `--flag "-assume minus0"` if you need to keep the sign of minus zero.
-  - **Flang** needs `--flag "-O3 -fopenmp"`. `--profile release` doesn't optimise with it, and fpm leaves out OpenMP without saying so if Flang's `omp_lib` module is missing. With `-fopenmp`, that's an error instead. The packages from [apt.llvm.org](https://apt.llvm.org) have the module (install `libomp-<version>-dev` too), but conda-forge's Flang 23 doesn't.
+  - **Flang** needs `--flag "-O3 -fopenmp"`. `--profile release` doesn't optimise with it, and fpm leaves out OpenMP without saying so if Flang's `omp_lib` module is missing. With `-fopenmp`, that's an error instead. The packages from [apt.llvm.org](https://apt.llvm.org) have the module (install `libomp-<version>-dev` too), but conda-forge's Flang 23 doesn't. [The Pixi environment](docs/developers.md) works around that.
   - **LFortran** isn't supported yet. Version 0.71 works with `--realloc-lhs-arrays`, but only on one thread (without `--openmp`), and `--fast` gives wrong results.
 
 ## Tests
@@ -197,6 +204,16 @@ fpm test                    # Everything
 fpm test -- csv             # One suite: the test/suite_*.f90 files
 fpm test -- csv numbers     # One test
 ```
+
+Or let [Pixi](https://pixi.sh) install fpm and a compiler for you. gfortran is the default, and `-e` chooses another:
+
+```bash
+pixi run test
+pixi run -e ifx test
+pixi run -e flang test
+```
+
+[Developers](docs/developers.md) has more about this, and about working on Grizzly.
 
 ## Design
 

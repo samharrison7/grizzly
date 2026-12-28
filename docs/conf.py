@@ -19,8 +19,15 @@ myst_heading_anchors = 3
 
 html_theme = "pydata_sphinx_theme"
 html_title = "Grizzly"
+html_static_path = ["_static"]
+html_favicon = "_static/grizzly-favicon.svg"
 html_theme_options = {
+    "logo": {
+        "image_light": "_static/grizzly-logo.svg",
+        "image_dark": "_static/grizzly-logo-dark.svg",
+        "alt_text": "Grizzly",
+    },
     "github_url": "https://github.com/samharrison7/grizzly",
     "show_toc_level": 2,
 }
-html_sidebars = {"index": [], "getting-started": []}
+html_sidebars = {"index": [], "getting-started": [], "installation": [], "developers": []}

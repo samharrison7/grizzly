@@ -122,8 +122,8 @@ module suite_lazy
         !! it's from read_csv or scan_csv
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: sizes(8) = [1, 10, 37, 64, 200, 1000, 3001, 10000]
-        type(DataFrame) :: want, got
-        type(LazyFrame) :: scan
+        type(dataframe_t) :: want, got
+        type(lazyframe_t) :: scan
         character(40) :: label
         integer :: i, k
 
@@ -155,8 +155,8 @@ module suite_lazy
         integer, parameter :: sizes(4) = [1, 50, 500, 100000]
         character(:), allocatable :: text, good
         character(200) :: msg, want
-        type(DataFrame) :: df
-        type(LazyFrame) :: scan
+        type(dataframe_t) :: df
+        type(lazyframe_t) :: scan
         integer :: i, k, stat
 
         good = repeat('1,"a'//LF//'b"'//LF, 50)
@@ -182,8 +182,8 @@ module suite_lazy
 
     subroutine test_columns(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df
-        type(LazyFrame) :: scan
+        type(dataframe_t) :: df
+        type(lazyframe_t) :: scan
         character(200) :: msg
         integer, allocatable :: i(:)
         integer :: stat
@@ -210,8 +210,8 @@ module suite_lazy
 
     subroutine test_given_types(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df
-        type(LazyFrame) :: scan
+        type(dataframe_t) :: df
+        type(lazyframe_t) :: scan
         character(200) :: msg
         integer :: stat
 
@@ -251,8 +251,8 @@ module suite_lazy
 
     subroutine test_steps(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, want, got
-        type(LazyFrame) :: scan, high
+        type(dataframe_t) :: df, want, got
+        type(lazyframe_t) :: scan, high
         integer, parameter :: sizes(3) = [100, 3000, 1000000]
         integer :: k
 
@@ -286,8 +286,8 @@ module suite_lazy
         !! that it keeps. That must give the same as filtering everything
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: ROWS(2) = [700, 60000]
-        type(DataFrame) :: df, want, got
-        type(LazyFrame) :: scan, filtered
+        type(dataframe_t) :: df, want, got
+        type(lazyframe_t) :: scan, filtered
         type(expr_t) :: conditions(7)
         character(:), allocatable :: text, newline
         character(200) :: row
@@ -355,8 +355,8 @@ module suite_lazy
 
     subroutine test_select(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, want, got
-        type(LazyFrame) :: scan, step
+        type(dataframe_t) :: df, want, got
+        type(lazyframe_t) :: scan, step
         character(200) :: msg
         integer, parameter :: sizes(2) = [300, 1000000]
         integer :: k, stat
@@ -425,8 +425,8 @@ module suite_lazy
 
     logical function close_to(a, b)
         !! As identical, but reals can be rounded differently
-        type(DataFrame), intent(in) :: a, b
-        type(DataFrame) :: c
+        type(dataframe_t), intent(in) :: a, b
+        type(dataframe_t) :: c
         integer :: j
         c = b
         do j = 1, min(a%ncols, b%ncols)
@@ -441,8 +441,8 @@ module suite_lazy
     subroutine test_groups(error)
         !! Grouping in batches gives the same as reading everything first
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, want(7), got
-        type(LazyFrame) :: scan, grouped
+        type(dataframe_t) :: df, want(7), got
+        type(lazyframe_t) :: scan, grouped
         type(expr_t), allocatable :: most(:)
         character(20) :: label
         integer, parameter :: sizes(3) = [150, 5000, 1000000]
@@ -499,8 +499,8 @@ module suite_lazy
 
     subroutine test_group_edges(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, got
-        type(LazyFrame) :: scan, grouped
+        type(dataframe_t) :: df, got
+        type(lazyframe_t) :: scan, grouped
         real(dp), allocatable :: x(:)
         integer, allocatable :: n(:)
 
@@ -567,8 +567,8 @@ module suite_lazy
     subroutine test_late_types(error)
         !! Values that don't fit the type from the sample
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, got
-        type(LazyFrame) :: scan, step
+        type(dataframe_t) :: df, got
+        type(lazyframe_t) :: scan, step
         character(300) :: msg
         integer :: stat
 
@@ -616,8 +616,8 @@ module suite_lazy
     subroutine test_empty_sample(error)
         !! A column with nothing in the sample, that a step needs the type of
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, got
-        type(LazyFrame) :: scan, step
+        type(dataframe_t) :: df, got
+        type(lazyframe_t) :: scan, step
         character(300) :: msg
         character(:), allocatable :: rows
         integer :: stat
@@ -656,8 +656,8 @@ module suite_lazy
         !! Pieces of the sample can start inside quotes, where there's something that looks
         !! like rows but isn't. The result must still be right
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, got
-        type(LazyFrame) :: scan
+        type(dataframe_t) :: df, got
+        type(lazyframe_t) :: scan
         character(300) :: msg
         integer :: stat
 
@@ -676,8 +676,8 @@ module suite_lazy
 
     subroutine test_lazy_errors(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df
-        type(LazyFrame) :: scan, step
+        type(dataframe_t) :: df
+        type(lazyframe_t) :: scan, step
         type(expr_t) :: nothing
         character(200) :: msg
         integer :: stat
@@ -731,7 +731,7 @@ module suite_lazy
 
     subroutine test_write(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, got
+        type(dataframe_t) :: df, got
         type(column_t) :: columns(5)
         character(20) :: s(5)
         logical :: valid(5)
@@ -743,7 +743,7 @@ module suite_lazy
         columns(3) = column_t([.true., .false., .false., .true., .false.], 'l', valid)
         columns(4) = column_t(s, 's')
         columns(5) = column_t([0.1, 2.0, 0.0, -1e-9, 1e30], 'r32')
-        df = DataFrame(columns)
+        df = dataframe_t(columns)
         call df%write_csv(OUT_FILE)
         call check(error, contents(OUT_FILE) == 'i,"r,x",l,s,r32'//LF//'1,0.5,true,plain,0.1'//LF// &
                    '-2,2.0,false,"a,b",2.0'//LF//',,,"say ""hi""",0.0'//LF//'4,-1.0e-9,true,"two'//LF//'lines",-1.0e-9'//LF// &
@@ -758,7 +758,7 @@ module suite_lazy
         call got%write_csv(OUT_FILE)
         got = read_csv(OUT_FILE)
         call check(error, all(got%shape == [0, 5]), 'write no rows')
-        df = DataFrame([column_t([1, 2, 3], 'only', valid=[.true., .false., .true.])])
+        df = dataframe_t([column_t([1, 2, 3], 'only', valid=[.true., .false., .true.])])
         call df%write_csv(OUT_FILE)
         got = read_csv(OUT_FILE)
         call check(error, got%nrows == 3 .and. got%columns(1)%null_count == 1, 'write nulls in a single column')
@@ -769,7 +769,7 @@ module suite_lazy
         !! Every number must be exactly the same when it's read back
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: n = 30000
-        type(DataFrame) :: df, got
+        type(dataframe_t) :: df, got
         type(column_t) :: columns(5)
         real(dp), allocatable :: x(:), y(:)
         real(real32), allocatable :: single(:), z(:)
@@ -795,7 +795,7 @@ module suite_lazy
         columns(3) = column_t(single, 'single')
         columns(4) = column_t(big, 'big')
         columns(5) = column_t([(sqrt(real(i, dp)), i = 1, n)], 'root')
-        df = DataFrame(columns)
+        df = dataframe_t(columns)
         call df%write_csv(OUT_FILE)
         got = read_csv(OUT_FILE)
         call check(error, all(transfer(got%columns(1)%r64, big) == transfer(x, big)), 'write reals')
@@ -805,7 +805,7 @@ module suite_lazy
         call check(error, all(got%columns(4)%i64 == big), 'write integers')
         call check(error, all(abs(got%columns(5)%r64 - df%columns(5)%r64) <= 0), 'write square roots')
         x(:2) = [ieee_value(1.0_dp, ieee_quiet_nan), -ieee_value(1.0_dp, ieee_positive_inf)]
-        df = DataFrame([column_t(x(:2), 'x')])
+        df = dataframe_t([column_t(x(:2), 'x')])
         call df%write_csv(OUT_FILE)
         call check(error, contents(OUT_FILE) == 'x'//LF//'NaN'//LF//'-inf'//LF, 'write NaN and infinity')
         call delete_out()
@@ -813,8 +813,8 @@ module suite_lazy
 
     subroutine test_write_scan(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, got
-        type(LazyFrame) :: scan
+        type(dataframe_t) :: df, got
+        type(lazyframe_t) :: scan
         integer, parameter :: sizes(2) = [1000, 1000000]
         character(:), allocatable :: text
         integer :: k, stat

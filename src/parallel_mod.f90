@@ -4,7 +4,7 @@ module parallel_mod
     !! Results must never depend on the number of threads. Also, don't call functions that
     !! return an allocatable character in a parallel region: gfortran keeps the length in a
     !! variable that all of the threads share. It does the same with any local variable that's a
-    !! column_t or DataFrame, including pointers and names from associate, because those types
+    !! column_t or dataframe_t, including pointers and names from associate, because those types
     !! have their own write(formatted) (GCC bug 125059, fixed in 15.3 and 16.2). Arguments are
     !! fine, so pass them to a procedure instead.
     !!

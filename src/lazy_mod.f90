@@ -1,7 +1,7 @@
 module lazy_mod
     !! Work through files that are too large for memory.
     !!
-    !! A LazyFrame is a CSV file and a list of steps, which are only done when the result is
+    !! A lazyframe_t is a CSV file and a list of steps, which are only done when the result is
     !! asked for. The file is read a batch of rows at a time. Each batch becomes an ordinary
     !! dataframe that goes through the steps, and only what's left of it is kept. Grouping
     !! keeps a few partial results for each group, such as a sum and a count for the mean,
@@ -16,7 +16,7 @@ module lazy_mod
     use column_mod
     use csv_reader_mod
     use csv_writer_mod, only: csv_writer_t, open_writer, write_rows, close_writer
-    use dataframe_mod, only: DataFrame, move_column, move_columns, move_frame, stack
+    use dataframe_mod, only: dataframe_t, move_column, move_columns, move_frame, stack
     use expr_mod
     use group_mod, only: plan_t, make_groups, one_group
     use aggregate_mod, only: aggregate
@@ -24,7 +24,7 @@ module lazy_mod
     implicit none
     private
 
-    public :: LazyFrame, scan_csv
+    public :: lazyframe_t, scan_csv
 
     integer, parameter :: FILTER_STEP = 1, WITH_STEP = 2, GROUP_STEP = 3, SELECT_STEP = 4, JOIN_STEP = 5
 
@@ -35,11 +35,11 @@ module lazy_mod
             !! Names to group by, select or join on, as col(name). To aggregate everything, it's a
             !! group_by with none of them
         logical :: is_list = .false.            !! There's one key, which may be a comma-separated list
-        type(DataFrame) :: other                !! What to join to, and how
+        type(dataframe_t) :: other                !! What to join to, and how
         character(:), allocatable :: how, suffix
     end type
 
-    type :: LazyFrame
+    type :: lazyframe_t
         private
         type(csv_source_t) :: source
         logical :: reread = .true.
@@ -78,7 +78,7 @@ module lazy_mod
 
     type :: groups_t
         !! Groups so far. Each part has the keys and then the columns to be merged
-        type(DataFrame) :: template         !! The final result, but with no rows
+        type(dataframe_t) :: template         !! The final result, but with no rows
         integer :: nkeys = 0
         type(expr_t), allocatable :: partials(:)    !! What to calculate for each batch
         integer, allocatable :: merge_op(:)
@@ -90,7 +90,7 @@ module lazy_mod
 
     type :: parts_t
         !! A list of dataframes with the same columns
-        type(DataFrame), allocatable :: frames(:)
+        type(dataframe_t), allocatable :: frames(:)
         integer :: n = 0
         integer(int64) :: nrows = 0
     end type
@@ -112,7 +112,7 @@ module lazy_mod
             real_columns(:), integer_columns(:), logical_columns(:), date_columns(:), datetime_columns(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(LazyFrame) :: scan
+        type(lazyframe_t) :: scan
         character(:), allocatable :: err
 
         call clear_error(stat)
@@ -131,23 +131,23 @@ module lazy_mod
     ! ---- Adding steps ----
 
     function filter(self, condition) result(out)
-        class(LazyFrame), intent(in) :: self
+        class(lazyframe_t), intent(in) :: self
         type(expr_t), intent(in) :: condition
-        type(LazyFrame) :: out
+        type(lazyframe_t) :: out
         call add_step(self, FILTER_STEP, [condition], out)
     end function
 
     function with_columns(self, expressions) result(out)
-        class(LazyFrame), intent(in) :: self
+        class(lazyframe_t), intent(in) :: self
         type(expr_t), intent(in) :: expressions(:)
-        type(LazyFrame) :: out
+        type(lazyframe_t) :: out
         call add_step(self, WITH_STEP, expressions, out)
     end function
 
     function select_one(self, name) result(out)
-        class(LazyFrame), intent(in) :: self
+        class(lazyframe_t), intent(in) :: self
         character(*), intent(in) :: name
-        type(LazyFrame) :: out
+        type(lazyframe_t) :: out
         type(expr_t), allocatable :: none(:)    ! Not none(0), as ifx tries to deallocate what's in it
         allocate(none(0))
         call add_step(self, SELECT_STEP, none, out, [name])
@@ -155,55 +155,55 @@ module lazy_mod
     end function
 
     function select_many(self, names) result(out)
-        class(LazyFrame), intent(in) :: self
+        class(lazyframe_t), intent(in) :: self
         character(*), intent(in) :: names(:)
-        type(LazyFrame) :: out
+        type(lazyframe_t) :: out
         type(expr_t), allocatable :: none(:)    ! Not none(0), as ifx tries to deallocate what's in it
         allocate(none(0))
         call add_step(self, SELECT_STEP, none, out, names)
     end function
 
     function group_by_one(self, name, aggregates) result(out)
-        class(LazyFrame), intent(in) :: self
+        class(lazyframe_t), intent(in) :: self
         character(*), intent(in) :: name
         type(expr_t), intent(in) :: aggregates(:)
-        type(LazyFrame) :: out
+        type(lazyframe_t) :: out
         call add_step(self, GROUP_STEP, aggregates, out, [name])
         if (allocated(out%steps)) out%steps(size(out%steps))%is_list = .true.
     end function
 
     function group_by_many(self, names, aggregates) result(out)
-        class(LazyFrame), intent(in) :: self
+        class(lazyframe_t), intent(in) :: self
         character(*), intent(in) :: names(:)
         type(expr_t), intent(in) :: aggregates(:)
-        type(LazyFrame) :: out
+        type(lazyframe_t) :: out
         call add_step(self, GROUP_STEP, aggregates, out, names)
     end function
 
     function aggregate_all(self, aggregates) result(out)
-        class(LazyFrame), intent(in) :: self
+        class(lazyframe_t), intent(in) :: self
         type(expr_t), intent(in) :: aggregates(:)
-        type(LazyFrame) :: out
+        type(lazyframe_t) :: out
         character(1) :: none(0)
         call add_step(self, GROUP_STEP, aggregates, out, none)
     end function
 
     function join_one(self, other, on, how, suffix) result(out)
-        class(LazyFrame), intent(in) :: self
-        type(DataFrame), intent(in) :: other
+        class(lazyframe_t), intent(in) :: self
+        type(dataframe_t), intent(in) :: other
         character(*), intent(in) :: on
         character(*), intent(in), optional :: how, suffix
-        type(LazyFrame) :: out
+        type(lazyframe_t) :: out
         out = join_many(self, other, [on], how, suffix)
         if (allocated(out%steps)) out%steps(size(out%steps))%is_list = .true.
     end function
 
     function join_many(self, other, on, how, suffix) result(out)
-        class(LazyFrame), intent(in) :: self
-        type(DataFrame), intent(in) :: other
+        class(lazyframe_t), intent(in) :: self
+        type(dataframe_t), intent(in) :: other
         character(*), intent(in) :: on(:)
         character(*), intent(in), optional :: how, suffix
-        type(LazyFrame) :: out
+        type(lazyframe_t) :: out
         type(expr_t), allocatable :: none(:)    ! Not none(0), as ifx tries to deallocate what's in it
         integer :: n
         allocate(none(0))
@@ -219,10 +219,10 @@ module lazy_mod
 
     subroutine add_step(self, kind, expressions, out, keys)
         !! Copy a scan and add a step to the end
-        class(LazyFrame), intent(in) :: self
+        class(lazyframe_t), intent(in) :: self
         integer, intent(in) :: kind
         type(expr_t), intent(in) :: expressions(:)
-        type(LazyFrame), intent(inout) :: out
+        type(lazyframe_t), intent(inout) :: out
         character(*), intent(in), optional :: keys(:)
         integer :: i, k, n
 
@@ -249,10 +249,10 @@ module lazy_mod
     ! ---- Getting the result ----
 
     function collect(self, stat, errmsg) result(df)
-        class(LazyFrame), intent(in) :: self
+        class(lazyframe_t), intent(in) :: self
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         type(csv_writer_t) :: writer
         character(:), allocatable :: err
 
@@ -263,14 +263,14 @@ module lazy_mod
     end function
 
     subroutine write_csv(self, path, delimiter, has_header, null_value, stat, errmsg)
-        class(LazyFrame), intent(in) :: self
+        class(lazyframe_t), intent(in) :: self
         character(*), intent(in) :: path
         character, intent(in), optional :: delimiter
         logical, intent(in), optional :: has_header
         character(*), intent(in), optional :: null_value
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         type(csv_writer_t) :: writer
         character(:), allocatable :: err
 
@@ -282,8 +282,8 @@ module lazy_mod
 
     subroutine run(self, out, writer, err, path, delimiter, has_header, null_value)
         !! Read the file and do the steps. If there's a path, write the result to it
-        class(LazyFrame), intent(in) :: self
-        type(DataFrame), intent(inout) :: out
+        class(lazyframe_t), intent(in) :: self
+        type(dataframe_t), intent(inout) :: out
         type(csv_writer_t), intent(inout) :: writer
         character(:), allocatable, intent(inout) :: err
         character(*), intent(in), optional :: path, null_value
@@ -322,10 +322,10 @@ module lazy_mod
 
     subroutine read_all(self, reader, group, out, writer, err, path, delimiter, has_header, null_value)
         !! Go through the file, and do the steps up to and including number `group`
-        class(LazyFrame), intent(in) :: self
+        class(lazyframe_t), intent(in) :: self
         type(csv_reader_t), intent(inout) :: reader
         integer, intent(in) :: group
-        type(DataFrame), intent(inout) :: out
+        type(dataframe_t), intent(inout) :: out
         type(csv_writer_t), intent(inout) :: writer
         character(:), allocatable, intent(inout) :: err
         character(*), intent(in), optional :: path, null_value
@@ -336,7 +336,7 @@ module lazy_mod
         type(builder_t), allocatable :: columns(:)      !! The columns and their types so far
         type(block_t), allocatable :: blocks(:)
         logical, allocatable :: needed(:)
-        type(DataFrame) :: batch, before, empty
+        type(dataframe_t) :: batch, before, empty
             !! The last two have no rows, and are what there is before and after the grouping
         type(parts_t) :: parts
         type(groups_t) :: groups
@@ -458,7 +458,7 @@ module lazy_mod
         !! columns that it names, so later steps can't use any others. If there isn't one, all
         !! of the columns that were asked for are part of the result. Joining changes the name of
         !! a column if the file has one that's the same, so those are needed too
-        class(LazyFrame), intent(in) :: self
+        class(lazyframe_t), intent(in) :: self
         logical, allocatable, intent(out) :: needed(:)
         integer :: i, k, last
 
@@ -524,7 +524,7 @@ module lazy_mod
     pure logical function is_used(self, name)
         !! Is this column in any of the expressions, or in a dataframe that's joined? That
         !! includes the keys
-        class(LazyFrame), intent(in) :: self
+        class(lazyframe_t), intent(in) :: self
         character(*), intent(in) :: name
         integer :: i, k
         is_used = .false.
@@ -540,10 +540,10 @@ module lazy_mod
         !! Try the steps on a dataframe with no rows, so that mistakes are found before reading
         !! the file. This also gives the types of the results. unsure is true if the types
         !! are needed first, because there's nothing in the sample for a column that a step uses
-        class(LazyFrame), intent(in) :: self
+        class(lazyframe_t), intent(in) :: self
         type(builder_t), intent(in) :: columns(:)
         logical, intent(in) :: certain      !! The types are from the whole file
-        type(DataFrame), intent(inout) :: before, after
+        type(dataframe_t), intent(inout) :: before, after
         logical, intent(out) :: unsure
         character(:), allocatable, intent(inout) :: err
         integer :: j
@@ -567,9 +567,9 @@ module lazy_mod
     end subroutine
 
     subroutine try_steps(self, columns, before, after, err)
-        class(LazyFrame), intent(in) :: self
+        class(lazyframe_t), intent(in) :: self
         type(builder_t), intent(in) :: columns(:)
-        type(DataFrame), intent(inout) :: before, after
+        type(dataframe_t), intent(inout) :: before, after
         character(:), allocatable, intent(inout) :: err
         type(block_t), allocatable :: blocks(:)
         integer :: k
@@ -638,7 +638,7 @@ module lazy_mod
         type(csv_source_t), intent(in) :: source
         type(builder_t), intent(in) :: columns(:)
         type(block_t), intent(inout) :: blocks(:)
-        type(DataFrame), intent(inout) :: df
+        type(dataframe_t), intent(inout) :: df
         type(column_t), allocatable :: new(:)
         integer :: j, k, n
 
@@ -657,7 +657,7 @@ module lazy_mod
     end subroutine
 
     pure logical function starts_with_filter(self)
-        class(LazyFrame), intent(in) :: self
+        class(lazyframe_t), intent(in) :: self
         starts_with_filter = .false.
         if (size(self%steps) > 0) starts_with_filter = self%steps(1)%kind == FILTER_STEP
     end function
@@ -669,10 +669,10 @@ module lazy_mod
         type(builder_t), intent(in) :: columns(:)
         type(block_t), intent(inout) :: blocks(:)
         type(expr_t), intent(in) :: condition
-        type(DataFrame), intent(inout) :: df
+        type(dataframe_t), intent(inout) :: df
         character(:), allocatable, intent(inout) :: err
         type(builder_t), allocatable :: tested(:)
-        type(DataFrame) :: part
+        type(dataframe_t) :: part
         type(column_t) :: result
         type(column_t), allocatable :: new(:), rest(:)
         logical, allocatable :: keep(:)
@@ -743,9 +743,9 @@ module lazy_mod
     subroutine do_step(step, df, err)
         !! Replace a dataframe with the result of a step
         type(step_t), intent(in) :: step
-        type(DataFrame), intent(inout) :: df
+        type(dataframe_t), intent(inout) :: df
         character(:), allocatable, intent(inout) :: err
-        type(DataFrame) :: new
+        type(dataframe_t) :: new
         character(500) :: msg
         character(:), allocatable :: names(:)
         integer :: stat
@@ -808,8 +808,8 @@ module lazy_mod
     subroutine add_part(parts, df)
         !! Move a dataframe to the end of a list
         type(parts_t), intent(inout) :: parts
-        type(DataFrame), intent(inout) :: df
-        type(DataFrame), allocatable :: tmp(:)
+        type(dataframe_t), intent(inout) :: df
+        type(dataframe_t), allocatable :: tmp(:)
         integer :: k
 
         if (.not. allocated(parts%frames)) allocate(parts%frames(16))
@@ -830,9 +830,9 @@ module lazy_mod
     subroutine prepare_groups(self, group, before, groups, ok)
         !! Work out what to calculate for each batch. ok is false if that isn't possible,
         !! because a median needs all of the values
-        class(LazyFrame), intent(in) :: self
+        class(lazyframe_t), intent(in) :: self
         integer, intent(in) :: group
-        type(DataFrame), intent(in) :: before       !! What will be grouped, but with no rows
+        type(dataframe_t), intent(in) :: before       !! What will be grouped, but with no rows
         type(groups_t), intent(out) :: groups
         logical, intent(out) :: ok
         type(expr_t) :: e, inner
@@ -912,10 +912,10 @@ module lazy_mod
     subroutine add_groups(groups, df, parts, err)
         !! Group a batch and add it to the groups so far
         type(groups_t), intent(inout) :: groups
-        type(DataFrame), intent(in) :: df
+        type(dataframe_t), intent(in) :: df
         type(parts_t), intent(inout) :: parts
         character(:), allocatable, intent(inout) :: err
-        type(DataFrame) :: new
+        type(dataframe_t) :: new
         character(500) :: msg
         character(:), allocatable :: names(:)
         integer :: k, longest, stat
@@ -961,7 +961,7 @@ module lazy_mod
         type(groups_t), intent(in) :: groups
         type(parts_t), intent(inout) :: parts
         character(:), allocatable, intent(inout) :: err
-        type(DataFrame) :: all, merged
+        type(dataframe_t) :: all, merged
         type(column_t), allocatable :: columns(:), results(:)
         type(expr_t), allocatable :: merges(:)
         type(plan_t) :: plan
@@ -1053,7 +1053,7 @@ module lazy_mod
         !! Turn the merged columns into the results
         type(groups_t), intent(in) :: groups
         type(parts_t), intent(inout) :: parts
-        type(DataFrame), intent(inout) :: out
+        type(dataframe_t), intent(inout) :: out
         character(:), allocatable, intent(inout) :: err
         type(column_t), allocatable :: columns(:)
         real(real64), allocatable :: x(:)

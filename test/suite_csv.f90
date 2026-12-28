@@ -28,7 +28,7 @@ module suite_csv
 
     subroutine test_csv_types(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         integer, allocatable :: i(:)
         real(dp), allocatable :: x(:)
         logical, allocatable :: valid(:)
@@ -51,7 +51,7 @@ module suite_csv
 
     subroutine test_csv_syntax(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         character(:), allocatable :: s(:)
         integer, allocatable :: i(:)
 
@@ -81,7 +81,7 @@ module suite_csv
         !! alignment, using characters that differ from a delimiter by only one bit
         type(error_type), allocatable, intent(out) :: error
         character(*), parameter :: LETTERS = '-.$l<'//char(172)//char(138)//char(141)//char(11)//char(12)//char(9)//char(0)
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         character(:), allocatable :: text, s(:)
         character(20) :: want(0:19, 2)
         integer :: i, j, k, shift
@@ -116,7 +116,7 @@ module suite_csv
 
     subroutine test_csv_numbers(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         real(dp), allocatable :: x(:)
         integer(int64), allocatable :: i(:)
 
@@ -145,7 +145,7 @@ module suite_csv
             '9007199254740992.99999999999999', '100000000000000016777215.', '1125899906842624.125', &
             '1.2345678901234567e-300', '-7.2057594037927945e16', '123456789012345678e290', '9.5367431640625001e-7', &
             '0.000000000000000000e50', '2.2250738585072011e-308']
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         character(:), allocatable :: text
         real(dp), allocatable :: x(:)
         real(dp) :: want
@@ -184,7 +184,7 @@ module suite_csv
         !! Columns that look like one type until the last row, over several chunks
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: n = 20000
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         character(:), allocatable :: text, s(:)
         character(40) :: row
         real(dp), allocatable :: x(:)
@@ -230,7 +230,7 @@ module suite_csv
 
     subroutine test_csv_real_columns(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         character(200) :: msg
         integer :: stat
         real(dp), allocatable :: x(:)
@@ -258,7 +258,7 @@ module suite_csv
 
     subroutine test_csv_options(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         character(:), allocatable :: s(:)
 
         call write_csv('id;x'//LF//'007;-999'//LF//'010;2'//LF)
@@ -280,7 +280,7 @@ module suite_csv
         call expect_error(error, 'a,a'//LF//'1,2'//LF, 'more than one column', 'duplicate header')
         call expect_error(error, '', 'empty', 'empty file')
         block
-            type(DataFrame) :: df
+            type(dataframe_t) :: df
             integer :: stat
             df = read_csv('does_not_exist.csv', stat=stat)
             call check(error, stat /= 0, 'missing file')
@@ -290,7 +290,7 @@ module suite_csv
     subroutine expect_error(error, text, expected, what)
         type(error_type), allocatable, intent(inout) :: error
         character(*), intent(in) :: text, expected, what
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         integer :: stat
         character(200) :: msg
         call write_csv(text)

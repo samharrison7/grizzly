@@ -27,7 +27,7 @@ module suite_threads
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: n = 60000
         character(20), parameter :: styles(3) = [character(20) :: 'plain', 'quoted newlines', 'stray quotes']
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         character(:), allocatable :: text, s(:)
         character(30) :: notes(0:2)
         character(80) :: row
@@ -125,16 +125,16 @@ module suite_threads
         !! Scans must give exactly the same with any number of threads, and so must writing
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: n = 60000
-        type(DataFrame) :: df, one(3), many(3)
-        type(LazyFrame) :: scan, step
+        type(dataframe_t) :: df, one(3), many(3)
+        type(lazyframe_t) :: scan, step
         integer(int64) :: old_batch, old_block
         character(20) :: label
         integer :: before, i, j, threads
 
         before = 1
         !$ before = omp_get_max_threads()
-        df = DataFrame([column_t([(i, i = 1, n)], 'id'), column_t([(mod(i, 7), i = 1, n)], 'key'), &
-                        column_t([(sin(real(i, dp)) * 1000, i = 1, n)], 'x', valid=[(mod(i, 11) /= 0, i = 1, n)])])
+        df = dataframe_t([column_t([(i, i = 1, n)], 'id'), column_t([(mod(i, 7), i = 1, n)], 'key'), &
+                          column_t([(sin(real(i, dp)) * 1000, i = 1, n)], 'x', valid=[(mod(i, 11) /= 0, i = 1, n)])])
         old_batch = batch_size
         old_block = min_block
         batch_size = 300000
@@ -167,7 +167,7 @@ module suite_threads
         !! The numbers of distinct values are chosen to use each method of grouping
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: n = 200000, distinct(3) = [3, 1000, 150000]
-        type(DataFrame) :: df, one(8), many(8)
+        type(dataframe_t) :: df, one(8), many(8)
         integer, allocatable :: id(:), key(:), total(:)
         real(dp), allocatable :: x(:)
         logical, allocatable :: valid(:)
@@ -187,8 +187,8 @@ module suite_threads
                 write(s(i), '(a,i0)') 'k', key(i)
             end do
             valid = mod(id, 11) /= 0
-            df = DataFrame([column_t(id, 'id'), column_t(key, 'key'), column_t(x, 'x', valid=valid), &
-                            column_t(s, 's', valid=mod(id, 13) /= 0)])
+            df = dataframe_t([column_t(id, 'id'), column_t(key, 'key'), column_t(x, 'x', valid=valid), &
+                              column_t(s, 's', valid=mod(id, 13) /= 0)])
             do threads = 1, 9, 2
                 !$ call omp_set_num_threads(threads)
                 many(1) = df%filter(col('x') * 2 > 1 .or. col('s') == 'k1')

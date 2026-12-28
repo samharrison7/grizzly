@@ -1,0 +1,92 @@
+# Everything that's needed to build and test Grizzly, including a compiler. gfortran is the default:
+#   pixi run test
+#   pixi run -e ifx test
+#   pixi run -e flang test
+# To build the documentation:
+#   pixi run docs
+[workspace]
+name = "grizzly"
+description = "Dataframes for Fortran"
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+
+[dependencies]
+fpm = ">=0.14"
+binutils = "*"      # fpm makes libraries with ar
+git = "*"           # fpm downloads test-drive with git
+
+[tasks]
+build = 'fpm build --profile release --flag "$FPM_FFLAGS $RELEASE_FLAGS"'
+test = 'fpm test --profile release --flag "$FPM_FFLAGS $RELEASE_FLAGS" --'
+test-debug = "fpm test --profile debug --"
+
+# Every environment sets all of these, so that settings from outside Pixi aren't used. They have separate
+# build folders because fpm doesn't notice if another version of the same compiler made what's there
+
+[feature.gfortran.dependencies]
+gfortran = ">=16.2"     # Older ones have a bug with threads (GCC PR 125059)
+gxx = ">=16.2"          # fpm uses the C++ compiler to see if OpenMP works
+
+[feature.gfortran.activation.env]
+FPM_FC = "gfortran"
+FPM_CC = "gcc"
+FPM_CXX = "g++"
+FPM_AR = "ar"
+FPM_FFLAGS = ""
+RELEASE_FLAGS = ""
+FPM_LDFLAGS = ""
+FPM_BUILD_DIR = "build/pixi-gfortran"
+LD_LIBRARY_PATH = "$CONDA_PREFIX/lib"
+
+[feature.ifx.dependencies]
+ifx_linux-64 = ">=2026.0"
+dpcpp_linux-64 = ">=2026.0"     # Intel's C and C++ compilers
+
+[feature.ifx.activation.env]
+FPM_FC = "ifx"
+FPM_CC = "icx"
+FPM_CXX = "icpx"
+FPM_AR = "ar"
+FPM_FFLAGS = "-assume minus0"   # Otherwise ifx drops the sign of minus zero
+RELEASE_FLAGS = ""
+FPM_LDFLAGS = ""
+FPM_BUILD_DIR = "build/pixi-ifx"
+LD_LIBRARY_PATH = "$CONDA_PREFIX/lib"
+
+[feature.flang.dependencies]
+flang_linux-64 = ">=23"
+clangxx_linux-64 = ">=23"
+llvm-openmp = ">=23"
+
+[feature.flang.activation]
+scripts = ["tools/pixi_flang.sh"]   # Sets FPM_FFLAGS
+
+[feature.flang.activation.env]
+FPM_FC = "flang"
+FPM_CC = "clang"
+FPM_CXX = "clang++"
+FPM_AR = "ar"
+RELEASE_FLAGS = "-O3"           # fpm's release profile doesn't optimise with Flang
+FPM_LDFLAGS = ""
+FPM_BUILD_DIR = "build/pixi-flang"
+LD_LIBRARY_PATH = "$CONDA_PREFIX/lib"
+
+[feature.docs.dependencies]
+python = "3.14.*"
+sphinx = "9.1.*"
+myst-parser = "5.2.*"
+pydata-sphinx-theme = "0.25.*"
+sphinx-copybutton = "0.5.*"
+
+[feature.docs.pypi-dependencies]
+ford = "~=7.0"                      # conda-forge's needs an older pygments than Sphinx does
+sphinx-fortran-domain = "==0.2.2"   # Young, so might change a lot between versions
+
+[feature.docs.tasks]
+docs = "sphinx-build -W docs docs/_build"
+
+[environments]
+default = ["gfortran"]
+ifx = ["ifx"]
+flang = ["flang"]
+docs = { features = ["docs"], no-default-feature = true }

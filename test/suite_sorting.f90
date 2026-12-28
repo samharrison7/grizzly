@@ -20,7 +20,7 @@ module suite_sorting
 
     subroutine test_sort(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         real(dp) :: nan
         integer :: stat, i
 
@@ -37,14 +37,14 @@ module suite_sorting
 
         nan = 0
         nan = nan / nan
-        df = DataFrame([column_t([(i, i=1,7)], 'id'), &
-                        column_t([nan, 1.0_dp, -huge(1.0_dp), -0.0_dp, 0.0_dp, -1e-300_dp, huge(1.0_dp)], 'x'), &
-                        column_t([huge(1_int64), -huge(1_int64)-1, 0_int64, -1_int64, 1_int64, 2_int64, 3_int64], &
-                                   'k')])
+        df = dataframe_t([column_t([(i, i=1,7)], 'id'), &
+                          column_t([nan, 1.0_dp, -huge(1.0_dp), -0.0_dp, 0.0_dp, -1e-300_dp, huge(1.0_dp)], 'x'), &
+                          column_t([huge(1_int64), -huge(1_int64)-1, 0_int64, -1_int64, 1_int64, 2_int64, 3_int64], &
+                                     'k')])
         call check(error, same(ids(df%sort('x')), [3, 6, 4, 5, 2, 7, 1]), 'sort reals, with NaN and -0')
         call check(error, same(ids(df%sort('k')), [2, 4, 3, 5, 6, 7, 1]), 'sort extreme integers')
 
-        df = DataFrame([column_t([(i, i=1,6)], 'id'), column_t( &
+        df = dataframe_t([column_t([(i, i=1,6)], 'id'), column_t( &
             ['abcdefghZ', 'abcdefgh ', 'abcdefghA', 'abc      ', '         ', char(200)//'        '], 's')])
         call check(error, same(ids(df%sort('s')), [5, 4, 2, 3, 1, 6]), 'strings with a long common prefix')
 
@@ -63,7 +63,7 @@ module suite_sorting
         !! Random data with repeats, checking order and stability
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: n = 20000
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         real(dp) :: u(n)
         integer, allocatable :: k(:), id(:)
         real(dp), allocatable :: x(:)
@@ -76,8 +76,8 @@ module suite_sorting
         do i = 1, n
             write(text(i), '(a,i0)') repeat('q', 1 + mod(i, 7)), int(u(i)*1000)
         end do
-        df = DataFrame([column_t([(i, i=1,n)], 'id'), column_t(int(u*500) - 250, 'k'), &
-                        column_t(sin(1e4_dp*u), 'x'), column_t(text, 's')])
+        df = dataframe_t([column_t([(i, i=1,n)], 'id'), column_t(int(u*500) - 250, 'k'), &
+                          column_t(sin(1e4_dp*u), 'x'), column_t(text, 's')])
         df = df%sort('k,x')
         call df%get('k', k); call df%get('x', x)
         ok = all(k(2:) > k(:n-1) .or. (k(2:) == k(:n-1) .and. x(2:) >= x(:n-1)))

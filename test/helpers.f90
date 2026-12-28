@@ -28,8 +28,8 @@ module helpers
     end subroutine
 
     function example() result(df)
-        type(DataFrame) :: df
-        df = DataFrame([ &
+        type(dataframe_t) :: df
+        df = dataframe_t([ &
             column_t([1, 2, 3, 4], 'id'), &
             column_t([0.5_dp, 1.5_dp, 2.5_dp, 3.5_dp], 'flow', valid=[.true., .true., .false., .true.]), &
             column_t(['Thames', 'Wye   ', 'Severn', 'Wye   '], 'river'), &
@@ -37,14 +37,14 @@ module helpers
     end function
 
     function ids(df) result(x)
-        type(DataFrame), intent(in) :: df
+        type(dataframe_t), intent(in) :: df
         integer, allocatable :: x(:)
         call df%get('id', x)
     end function
 
     logical function identical(a, b)
         !! Do two dataframes have exactly the same data?
-        type(DataFrame), intent(in) :: a, b
+        type(dataframe_t), intent(in) :: a, b
         integer :: j
         identical = a%ncols == b%ncols .and. a%nrows == b%nrows
         if (.not. identical) return
@@ -72,7 +72,7 @@ module helpers
 
     function from_csv(text) result(df)
         character(*), intent(in) :: text
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         call write_csv(text)
         df = read_csv(CSV_FILE)
         call delete_csv()

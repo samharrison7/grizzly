@@ -3,8 +3,8 @@ program reference
     use, intrinsic :: iso_fortran_env, only: dp => real64
     use grizzly
     implicit none
-    type(DataFrame), target :: df
-    type(DataFrame) :: out
+    type(dataframe_t), target :: df
+    type(dataframe_t) :: out
     integer :: stat
     character(200) :: errmsg
 
@@ -42,7 +42,7 @@ program reference
         columns(1) = column_t([1, 2, 3], 'id')
         columns(2) = column_t([0.5_dp, 0.0_dp, 2.5_dp], 'flow', &
                               valid=[.true., .false., .true.])
-        df = DataFrame(columns)
+        df = dataframe_t(columns)
         ! end construct
         if (any(df%shape /= [3, 2]) .or. df%columns(2)%null_count /= 1) error stop 'construct'
     end subroutine
@@ -99,7 +99,7 @@ program reference
     end subroutine
 
     subroutine in_place()
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         df = read_csv('rivers.csv')
         ! in_place
         call df%add_columns([col('flow') * 1000 .as. 'litres'])
@@ -110,7 +110,7 @@ program reference
     end subroutine
 
     subroutine dates()
-        type(DataFrame) :: levels
+        type(dataframe_t) :: levels
         type(datetime_t) :: start
         integer :: hour
         type(datetime_t), allocatable :: times(:)
@@ -195,9 +195,9 @@ program reference
     end subroutine
 
     subroutine join()
-        type(DataFrame) :: lengths
+        type(dataframe_t) :: lengths
         ! join
-        lengths = DataFrame([column_t(['Thames', 'Severn', 'Tweed '], 'name'), column_t([346, 354, 156], 'length')])
+        lengths = dataframe_t([column_t(['Thames', 'Severn', 'Tweed '], 'name'), column_t([346, 354, 156], 'length')])
         lengths = lengths%rename('name', 'river')
         out = df%join(lengths, 'river', how='left')
         ! end join
@@ -206,7 +206,7 @@ program reference
 
     subroutine join_rows()
         ! concat
-        type(DataFrame) :: parts(2)
+        type(dataframe_t) :: parts(2)
 
         parts(1) = read_csv('rivers.csv')
         parts(2) = read_csv('rivers.csv')
@@ -263,7 +263,7 @@ program reference
 
     subroutine view()
         ! view
-        ! df is declared as: type(DataFrame), target :: df
+        ! df is declared as: type(dataframe_t), target :: df
         real(dp), pointer :: flow(:)
         logical, allocatable :: valid(:)
 
@@ -321,7 +321,7 @@ program reference
 
     subroutine scan_steps()
         ! scan
-        type(LazyFrame) :: scan
+        type(lazyframe_t) :: scan
 
         scan = scan_csv('rivers.csv')
         scan = scan%filter(col('clean'))
@@ -334,7 +334,7 @@ program reference
 
     subroutine scan_write()
         ! scan_write
-        type(LazyFrame) :: scan
+        type(lazyframe_t) :: scan
 
         scan = scan_csv('rivers.csv')
         scan = scan%filter(col('flow') > 3.0_dp)
@@ -346,7 +346,7 @@ program reference
     end subroutine
 
     subroutine scan_select()
-        type(LazyFrame) :: scan
+        type(lazyframe_t) :: scan
         scan = scan_csv('rivers.csv')
         ! scan_select
         scan = scan%filter(col('clean'))
@@ -357,7 +357,7 @@ program reference
     end subroutine
 
     subroutine scan_types()
-        type(LazyFrame) :: scan
+        type(lazyframe_t) :: scan
         ! scan_types
         scan = scan_csv('rivers.csv', columns=['river', 'flow '], &
                         string_columns=['river'], real_columns=['flow'])

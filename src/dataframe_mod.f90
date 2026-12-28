@@ -17,7 +17,7 @@ module dataframe_mod
     implicit none
     private
 
-    public :: DataFrame, concat, move_column, move_columns, move_frame, stack
+    public :: dataframe_t, concat, move_column, move_columns, move_frame, stack
 
     integer, parameter :: MAX_PRINT_ROWS = 20
         !! Longer dataframes are cut short when printed
@@ -26,7 +26,7 @@ module dataframe_mod
         type(column_t), pointer :: column => null()
     end type
 
-    type :: DataFrame
+    type :: dataframe_t
         type(column_t), allocatable :: columns(:)
         integer :: ncols = 0, nrows = 0
         integer :: shape(2) = 0
@@ -122,7 +122,7 @@ module dataframe_mod
         generic :: write(formatted) => write
     end type
 
-    interface DataFrame
+    interface dataframe_t
         module procedure init
     end interface
 
@@ -133,7 +133,7 @@ module dataframe_mod
         type(column_t), intent(in) :: columns(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: self
+        type(dataframe_t) :: self
         type(column_t), allocatable :: copy(:)
         integer :: j
 
@@ -143,9 +143,9 @@ module dataframe_mod
     end function
 
     subroutine move_columns(columns, self, stat, errmsg)
-        !! As DataFrame(columns), but takes the columns rather than copying them
+        !! As dataframe_t(columns), but takes the columns rather than copying them
         type(column_t), allocatable, intent(inout) :: columns(:)
-        type(DataFrame), intent(inout) :: self
+        type(dataframe_t), intent(inout) :: self
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
         character(:), allocatable :: err
@@ -211,7 +211,7 @@ module dataframe_mod
     end subroutine
 
     subroutine set_shape(self)
-        type(DataFrame), intent(inout) :: self
+        type(dataframe_t), intent(inout) :: self
         self%ncols = size(self%columns)
         self%nrows = self%columns(1)%nrows
         self%shape = [self%nrows, self%ncols]
@@ -219,7 +219,7 @@ module dataframe_mod
 
     pure integer function column_index(self, name)
         !! Position of the named column, or 0 if there isn't one
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         integer :: j
         column_index = 0
@@ -229,12 +229,12 @@ module dataframe_mod
     end function
 
     function filter_expr(self, condition, columns, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         type(expr_t), intent(in) :: condition
         character(*), intent(in), optional :: columns
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         integer, allocatable :: wanted(:)
         if (present(columns)) then
             call find_list(self, columns, wanted, stat, errmsg)
@@ -245,24 +245,24 @@ module dataframe_mod
     end function
 
     function filter_expr_many(self, condition, columns, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         type(expr_t), intent(in) :: condition
         character(*), intent(in) :: columns(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         integer, allocatable :: wanted(:)
         call find_all(self, columns, wanted, stat, errmsg)
         if (allocated(wanted)) call filter_columns(self, condition, wanted, out, stat, errmsg)
     end function
 
     function filter_mask(self, mask, columns, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         logical, intent(in) :: mask(:)
         character(*), intent(in), optional :: columns
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         integer, allocatable :: wanted(:)
         if (present(columns)) then
             call find_list(self, columns, wanted, stat, errmsg)
@@ -273,12 +273,12 @@ module dataframe_mod
     end function
 
     function filter_mask_many(self, mask, columns, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         logical, intent(in) :: mask(:)
         character(*), intent(in) :: columns(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         integer, allocatable :: wanted(:)
         call find_all(self, columns, wanted, stat, errmsg)
         if (allocated(wanted)) call mask_columns(self, mask, wanted, out, stat, errmsg)
@@ -286,7 +286,7 @@ module dataframe_mod
 
     subroutine find_every(self, wanted, stat, errmsg)
         !! The positions of all of the columns, for a filter
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         integer, allocatable, intent(out) :: wanted(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -301,10 +301,10 @@ module dataframe_mod
 
     subroutine filter_columns(self, condition, wanted, out, stat, errmsg)
         !! Some of the columns, for the rows where the condition is true
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         type(expr_t), intent(in) :: condition
         integer, intent(in) :: wanted(:)
-        type(DataFrame), intent(inout) :: out
+        type(dataframe_t), intent(inout) :: out
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
         integer(int8), allocatable :: mask(:)
@@ -313,10 +313,10 @@ module dataframe_mod
     end subroutine
 
     subroutine mask_columns(self, mask, wanted, out, stat, errmsg)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         logical, intent(in) :: mask(:)
         integer, intent(in) :: wanted(:)
-        type(DataFrame), intent(inout) :: out
+        type(dataframe_t), intent(inout) :: out
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
         integer(int8), allocatable :: mask8(:)
@@ -336,7 +336,7 @@ module dataframe_mod
     end subroutine
 
     function eval_expr(self, expression, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         type(expr_t), intent(in) :: expression
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -350,11 +350,11 @@ module dataframe_mod
 
     function with_expressions(self, expressions, stat, errmsg) result(out)
         !! All of the expressions use the original columns, even if some are being replaced
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         type(expr_t), intent(in) :: expressions(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         type(column_t), allocatable :: new(:)
         character(:), allocatable :: err
 
@@ -365,11 +365,11 @@ module dataframe_mod
     end function
 
     function with_arrays(self, columns, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         type(column_t), intent(in) :: columns(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         type(column_t), allocatable :: new(:)
         character(:), allocatable :: err
         integer :: j
@@ -384,7 +384,7 @@ module dataframe_mod
     subroutine add_expressions(self, expressions, stat, errmsg)
         !! All of the expressions use the original columns, even if some are being replaced. If
         !! there's an error, nothing changes
-        class(DataFrame), intent(inout) :: self
+        class(dataframe_t), intent(inout) :: self
         type(expr_t), intent(in) :: expressions(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -398,7 +398,7 @@ module dataframe_mod
     end subroutine
 
     subroutine add_arrays(self, columns, stat, errmsg)
-        class(DataFrame), intent(inout) :: self
+        class(dataframe_t), intent(inout) :: self
         type(column_t), intent(in) :: columns(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -415,7 +415,7 @@ module dataframe_mod
 
     subroutine make_columns(self, expressions, new, err)
         !! Evaluate expressions to new columns, which must have names
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         type(expr_t), intent(in) :: expressions(:)
         type(column_t), allocatable, intent(out) :: new(:)
         character(:), allocatable, intent(out) :: err
@@ -436,7 +436,7 @@ module dataframe_mod
     subroutine place_columns(self, new, position, n, err)
         !! Where each new column goes, and how many columns there are then. If there's already a
         !! column with the same name, it takes its place
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         type(column_t), intent(in) :: new(:)
         integer, allocatable, intent(out) :: position(:)
         integer, intent(out) :: n
@@ -477,9 +477,9 @@ module dataframe_mod
 
     subroutine copy_and_add(self, new, out, err)
         !! Dataframe with extra columns, which are moved from `new`
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         type(column_t), intent(inout) :: new(:)
-        type(DataFrame), intent(inout) :: out
+        type(dataframe_t), intent(inout) :: out
         character(:), allocatable, intent(out) :: err
         integer, allocatable :: position(:)
         integer :: j, k, n
@@ -498,7 +498,7 @@ module dataframe_mod
 
     subroutine move_and_add(self, new, err)
         !! Add columns to a dataframe, moving them from `new`
-        class(DataFrame), intent(inout) :: self
+        class(dataframe_t), intent(inout) :: self
         type(column_t), intent(inout) :: new(:)
         character(:), allocatable, intent(out) :: err
         type(column_t), allocatable :: columns(:)
@@ -522,7 +522,7 @@ module dataframe_mod
 
     subroutine make_column(self, expression, out, err)
         !! Evaluate an expression to a new column. err is empty if it worked
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         type(expr_t), intent(in) :: expression
         type(column_t), intent(out) :: out
         character(:), allocatable, intent(out) :: err
@@ -551,9 +551,9 @@ module dataframe_mod
     subroutine take_rows(self, mask, out, wanted)
         !! Dataframe of the rows where the mask is 1 and not 0. If given, only take the columns in
         !! the `wanted` positions
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         integer(int8), contiguous, intent(in) :: mask(:)
-        type(DataFrame), intent(inout) :: out
+        type(dataframe_t), intent(inout) :: out
         integer, intent(in), optional :: wanted(:)
         integer, allocatable :: rows(:), before(:)
         integer :: i, k, n, last, nt
@@ -597,9 +597,9 @@ module dataframe_mod
 
     subroutine take(self, rows, out)
         !! Dataframe of the given rows, in the given order
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         integer, intent(in) :: rows(:)
-        type(DataFrame), intent(inout) :: out
+        type(dataframe_t), intent(inout) :: out
         integer :: j
 
         allocate(out%columns(self%ncols))
@@ -617,7 +617,7 @@ module dataframe_mod
 
     subroutine move_frame(from, to)
         !! As to = from, but without copying the data
-        type(DataFrame), intent(inout) :: from, to
+        type(dataframe_t), intent(inout) :: from, to
         call move_alloc(from%columns, to%columns)
         call set_shape(to)
     end subroutine
@@ -625,8 +625,8 @@ module dataframe_mod
     subroutine stack(parts, out)
         !! Put the rows of several dataframes together. They must all have the same columns.
         !! The parts are deallocated along the way, to limit how much memory is needed
-        type(DataFrame), intent(inout), target :: parts(:)
-        type(DataFrame), intent(inout) :: out
+        type(dataframe_t), intent(inout), target :: parts(:)
+        type(dataframe_t), intent(inout) :: out
         type(column_t), allocatable :: columns(:)
         type(ref_t) :: from(size(parts))
         integer :: j, k
@@ -704,22 +704,22 @@ module dataframe_mod
     end subroutine
 
     function select_one(self, name, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         integer, allocatable :: found(:)
         call find_list(self, name, found, stat, errmsg)
         if (allocated(found)) call copy_columns(self, found, out, stat, errmsg)
     end function
 
     function select_many(self, names, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: names(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         integer, allocatable :: found(:)
         call find_all(self, names, found, stat, errmsg)
         if (allocated(found)) call copy_columns(self, found, out, stat, errmsg)
@@ -727,9 +727,9 @@ module dataframe_mod
 
     subroutine copy_columns(self, positions, out, stat, errmsg)
         !! Dataframe of the columns in these positions
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         integer, intent(in) :: positions(:)
-        type(DataFrame), intent(inout) :: out
+        type(dataframe_t), intent(inout) :: out
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
         type(column_t), allocatable :: columns(:)
@@ -739,7 +739,7 @@ module dataframe_mod
     end subroutine
 
     subroutine keep_one(self, name, stat, errmsg)
-        class(DataFrame), intent(inout) :: self
+        class(dataframe_t), intent(inout) :: self
         character(*), intent(in) :: name
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -749,7 +749,7 @@ module dataframe_mod
     end subroutine
 
     subroutine keep_many(self, names, stat, errmsg)
-        class(DataFrame), intent(inout) :: self
+        class(dataframe_t), intent(inout) :: self
         character(*), intent(in) :: names(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -760,7 +760,7 @@ module dataframe_mod
 
     subroutine keep(self, positions, stat, errmsg)
         !! Only keep the columns in these positions, in this order
-        class(DataFrame), intent(inout) :: self
+        class(dataframe_t), intent(inout) :: self
         integer, intent(in) :: positions(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -783,22 +783,22 @@ module dataframe_mod
     end subroutine
 
     function drop_one(self, name, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         integer, allocatable :: found(:)
         call find_list(self, name, found, stat, errmsg)
         if (allocated(found)) call copy_others(self, found, out, stat, errmsg)
     end function
 
     function drop_many(self, names, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: names(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         integer, allocatable :: found(:)
         call find_all(self, names, found, stat, errmsg)
         if (allocated(found)) call copy_others(self, found, out, stat, errmsg)
@@ -806,9 +806,9 @@ module dataframe_mod
 
     subroutine copy_others(self, positions, out, stat, errmsg)
         !! Dataframe of the columns that aren't in these positions
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         integer, intent(in) :: positions(:)
-        type(DataFrame), intent(inout) :: out
+        type(dataframe_t), intent(inout) :: out
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
         call copy_columns(self, others(self, positions), out, stat, errmsg)
@@ -816,7 +816,7 @@ module dataframe_mod
 
     function others(self, positions)
         !! The positions that aren't in this list
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         integer, intent(in) :: positions(:)
         integer, allocatable :: others(:)
         integer :: j
@@ -824,7 +824,7 @@ module dataframe_mod
     end function
 
     subroutine remove_one(self, name, stat, errmsg)
-        class(DataFrame), intent(inout) :: self
+        class(dataframe_t), intent(inout) :: self
         character(*), intent(in) :: name
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -834,7 +834,7 @@ module dataframe_mod
     end subroutine
 
     subroutine remove_many(self, names, stat, errmsg)
-        class(DataFrame), intent(inout) :: self
+        class(dataframe_t), intent(inout) :: self
         character(*), intent(in) :: names(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -844,21 +844,21 @@ module dataframe_mod
     end subroutine
 
     function rename_one(self, old, new, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: old, new
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         out = rename_many(self, [old], [new], stat, errmsg)
     end function
 
     function rename_many(self, old, new, stat, errmsg) result(out)
         !! All of the old names are the original ones, so two columns can swap names
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: old(:), new(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         type(column_t), allocatable :: labels(:), columns(:)
         integer :: j
 
@@ -873,7 +873,7 @@ module dataframe_mod
     end function
 
     subroutine relabel_one(self, old, new, stat, errmsg)
-        class(DataFrame), intent(inout) :: self
+        class(dataframe_t), intent(inout) :: self
         character(*), intent(in) :: old, new
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -881,7 +881,7 @@ module dataframe_mod
     end subroutine
 
     subroutine relabel_many(self, old, new, stat, errmsg)
-        class(DataFrame), intent(inout) :: self
+        class(dataframe_t), intent(inout) :: self
         character(*), intent(in) :: old(:), new(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -898,7 +898,7 @@ module dataframe_mod
     subroutine make_labels(self, old, new, labels, stat, errmsg)
         !! What the columns are called after renaming some of them, as columns without any data.
         !! Not allocated if there was an error
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: old(:), new(:)
         type(column_t), allocatable, intent(out) :: labels(:)
         integer, intent(out), optional :: stat
@@ -940,7 +940,7 @@ module dataframe_mod
     end subroutine
 
     pure integer function longest_name(self)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         integer :: j
         longest_name = 0
         do j = 1, self%ncols
@@ -949,7 +949,7 @@ module dataframe_mod
     end function
 
     function column_names(self) result(names)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(longest_name(self)) :: names(self%ncols)
         integer :: j
         do j = 1, self%ncols
@@ -958,11 +958,11 @@ module dataframe_mod
     end function
 
     function drop_nulls_one(self, name, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in), optional :: name
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         integer, allocatable :: found(:)
         integer :: j
         if (present(name)) then
@@ -977,11 +977,11 @@ module dataframe_mod
     end function
 
     function drop_nulls_many(self, names, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: names(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         integer, allocatable :: found(:)
         call find_all(self, names, found, stat, errmsg)
         if (allocated(found)) call take_complete(self, found, out)
@@ -989,9 +989,9 @@ module dataframe_mod
 
     subroutine take_complete(self, positions, out)
         !! Dataframe of the rows where none of the columns in these positions are null
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         integer, intent(in) :: positions(:)
-        type(DataFrame), intent(inout) :: out
+        type(dataframe_t), intent(inout) :: out
         integer(int8), allocatable :: mask(:)
         logical, allocatable :: valid(:)
         integer :: i, k
@@ -1013,10 +1013,10 @@ module dataframe_mod
         !! Put the rows of several dataframes together, one after another. They must have the
         !! same column names, but can have them in a different order. Different types of
         !! number are converted to one that fits them all
-        type(DataFrame), intent(in), target :: frames(:)
+        type(dataframe_t), intent(in), target :: frames(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         type(column_t), allocatable :: columns(:)
         type(column_t), allocatable, target :: converted(:)     ! Only those that need another type
         type(ref_t) :: from(size(frames))
@@ -1065,7 +1065,7 @@ module dataframe_mod
 
     subroutine check_frames(frames, err)
         !! Do the dataframes all have the same column names?
-        type(DataFrame), intent(in) :: frames(:)
+        type(dataframe_t), intent(in) :: frames(:)
         character(:), allocatable, intent(out) :: err
         character(12) :: number
         integer :: j, k
@@ -1101,7 +1101,7 @@ module dataframe_mod
     subroutine common_dtype(frames, found, dtype, err)
         !! A type that fits a column in every dataframe. One with no values, such as an empty
         !! column in a CSV file, fits any type
-        type(DataFrame), intent(in) :: frames(:)
+        type(dataframe_t), intent(in) :: frames(:)
         integer, intent(in) :: found(:)     !! Where the column is in each one
         integer, intent(out) :: dtype
         character(:), allocatable, intent(inout) :: err
@@ -1213,12 +1213,12 @@ module dataframe_mod
     end subroutine
 
     function sort_one(self, name, descending, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         logical, intent(in), optional :: descending
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         integer, allocatable :: keys(:)
         logical, allocatable :: down(:)
 
@@ -1230,12 +1230,12 @@ module dataframe_mod
     end function
 
     function sort_many(self, names, descending, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: names(:)
         logical, intent(in), optional :: descending(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         integer, allocatable :: keys(:)
         logical, allocatable :: down(:)
 
@@ -1253,34 +1253,34 @@ module dataframe_mod
     end function
 
     function group_by_one(self, name, aggregates, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         type(expr_t), intent(in) :: aggregates(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         integer, allocatable :: keys(:)
         call find_list(self, name, keys, stat, errmsg)
         if (allocated(keys)) call group_and_aggregate(self, keys, aggregates, out, stat, errmsg)
     end function
 
     function group_by_many(self, names, aggregates, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: names(:)
         type(expr_t), intent(in) :: aggregates(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         integer, allocatable :: keys(:)
         call find_all(self, names, keys, stat, errmsg)
         if (allocated(keys)) call group_and_aggregate(self, keys, aggregates, out, stat, errmsg)
     end function
 
     subroutine group_and_aggregate(self, keys, aggregates, out, stat, errmsg)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         integer, intent(in) :: keys(:)
         type(expr_t), intent(in) :: aggregates(:)
-        type(DataFrame), intent(inout) :: out
+        type(dataframe_t), intent(inout) :: out
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
         type(column_t), allocatable :: columns(:)
@@ -1306,11 +1306,11 @@ module dataframe_mod
     ! ---- Totals ----
 
     function aggregate_all(self, aggregates, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         type(expr_t), intent(in) :: aggregates(:)
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         type(column_t), allocatable :: columns(:)
         type(plan_t) :: plan
         character(:), allocatable :: err
@@ -1333,12 +1333,12 @@ module dataframe_mod
 
     real(real64) function total_of(self, op, name, stat, errmsg) result(x)
         !! One aggregate of one column. NaN if it's null
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         integer, intent(in) :: op
         character(*), intent(in) :: name
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: total
+        type(dataframe_t) :: total
         integer :: j
 
         x = ieee_value(x, ieee_quiet_nan)
@@ -1364,7 +1364,7 @@ module dataframe_mod
     end function
 
     real(real64) function sum_of(self, name, stat, errmsg)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -1372,7 +1372,7 @@ module dataframe_mod
     end function
 
     real(real64) function mean_of(self, name, stat, errmsg)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -1380,7 +1380,7 @@ module dataframe_mod
     end function
 
     real(real64) function min_of(self, name, stat, errmsg)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -1388,7 +1388,7 @@ module dataframe_mod
     end function
 
     real(real64) function max_of(self, name, stat, errmsg)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -1396,7 +1396,7 @@ module dataframe_mod
     end function
 
     real(real64) function std_of(self, name, stat, errmsg)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -1404,7 +1404,7 @@ module dataframe_mod
     end function
 
     real(real64) function var_of(self, name, stat, errmsg)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -1412,7 +1412,7 @@ module dataframe_mod
     end function
 
     real(real64) function median_of(self, name, stat, errmsg)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -1420,7 +1420,7 @@ module dataframe_mod
     end function
 
     integer function count_of(self, name, stat, errmsg)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -1431,26 +1431,26 @@ module dataframe_mod
     end function
 
     function join_one(self, other, on, how, suffix, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
-        type(DataFrame), intent(in) :: other
+        class(dataframe_t), intent(in) :: self
+        type(dataframe_t), intent(in) :: other
         character(*), intent(in) :: on
         character(*), intent(in), optional :: how, suffix
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         integer, allocatable :: keys(:)
         call find_list(self, on, keys, stat, errmsg)
         if (allocated(keys)) call join_frames(self, other, keys, out, how, suffix, stat, errmsg)
     end function
 
     function join_many(self, other, on, how, suffix, stat, errmsg) result(out)
-        class(DataFrame), intent(in) :: self
-        type(DataFrame), intent(in) :: other
+        class(dataframe_t), intent(in) :: self
+        type(dataframe_t), intent(in) :: other
         character(*), intent(in) :: on(:)
         character(*), intent(in), optional :: how, suffix
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
-        type(DataFrame) :: out
+        type(dataframe_t) :: out
         integer, allocatable :: keys(:)
         call find_all(self, on, keys, stat, errmsg)
         if (allocated(keys)) call join_frames(self, other, keys, out, how, suffix, stat, errmsg)
@@ -1459,10 +1459,10 @@ module dataframe_mod
     subroutine join_frames(self, other, keys, out, how, suffix, stat, errmsg)
         !! Columns of `other` that aren't keys come after those of self. If self already has a
         !! column with the same name, then the suffix is added
-        class(DataFrame), intent(in), target :: self
-        type(DataFrame), intent(in), target :: other
+        class(dataframe_t), intent(in), target :: self
+        type(dataframe_t), intent(in), target :: other
         integer, intent(in) :: keys(:)          !! Positions in self
-        type(DataFrame), intent(inout) :: out
+        type(dataframe_t), intent(inout) :: out
         character(*), intent(in), optional :: how, suffix
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -1574,7 +1574,7 @@ module dataframe_mod
     subroutine find_list(self, name, found, stat, errmsg)
         !! Positions of the columns in a comma-separated list. If a column has exactly this
         !! name, commas and all, it is used instead
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         integer, allocatable, intent(out) :: found(:)
         integer, intent(out), optional :: stat
@@ -1606,7 +1606,7 @@ module dataframe_mod
 
     subroutine find_all(self, names, found, stat, errmsg)
         !! Positions of the named columns. Not allocated if there was an error
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: names(:)
         integer, allocatable, intent(out) :: found(:)
         integer, intent(out), optional :: stat
@@ -1629,7 +1629,7 @@ module dataframe_mod
 
     integer function find_view(self, name, dtype, valid, stat, errmsg) result(j)
         !! Position of a column that can be viewed as dtype, or 0
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         integer, intent(in) :: dtype
         logical, allocatable, intent(out), optional :: valid(:)
@@ -1651,7 +1651,7 @@ module dataframe_mod
     end function
 
     subroutine view_i32(self, name, p, valid, stat, errmsg)
-        class(DataFrame), intent(in), target :: self
+        class(dataframe_t), intent(in), target :: self
         character(*), intent(in) :: name
         integer(int32), pointer, intent(out) :: p(:)
         logical, allocatable, intent(out), optional :: valid(:)
@@ -1664,7 +1664,7 @@ module dataframe_mod
     end subroutine
 
     subroutine view_i64(self, name, p, valid, stat, errmsg)
-        class(DataFrame), intent(in), target :: self
+        class(dataframe_t), intent(in), target :: self
         character(*), intent(in) :: name
         integer(int64), pointer, intent(out) :: p(:)
         logical, allocatable, intent(out), optional :: valid(:)
@@ -1677,7 +1677,7 @@ module dataframe_mod
     end subroutine
 
     subroutine view_r32(self, name, p, valid, stat, errmsg)
-        class(DataFrame), intent(in), target :: self
+        class(dataframe_t), intent(in), target :: self
         character(*), intent(in) :: name
         real(real32), pointer, intent(out) :: p(:)
         logical, allocatable, intent(out), optional :: valid(:)
@@ -1690,7 +1690,7 @@ module dataframe_mod
     end subroutine
 
     subroutine view_r64(self, name, p, valid, stat, errmsg)
-        class(DataFrame), intent(in), target :: self
+        class(dataframe_t), intent(in), target :: self
         character(*), intent(in) :: name
         real(real64), pointer, intent(out) :: p(:)
         logical, allocatable, intent(out), optional :: valid(:)
@@ -1703,7 +1703,7 @@ module dataframe_mod
     end subroutine
 
     subroutine view_bool(self, name, p, valid, stat, errmsg)
-        class(DataFrame), intent(in), target :: self
+        class(dataframe_t), intent(in), target :: self
         character(*), intent(in) :: name
         logical, pointer, intent(out) :: p(:)
         logical, allocatable, intent(out), optional :: valid(:)
@@ -1717,7 +1717,7 @@ module dataframe_mod
 
     integer function find(self, name, stat, errmsg)
         !! As column_index, but it's an error if there is no such column
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         integer, intent(out), optional :: stat
         character(*), intent(inout), optional :: errmsg
@@ -1727,7 +1727,7 @@ module dataframe_mod
     end function
 
     subroutine get_i32(self, name, x, valid, stat, errmsg)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         integer(int32), allocatable, intent(out) :: x(:)
         logical, allocatable, intent(out), optional :: valid(:)
@@ -1739,7 +1739,7 @@ module dataframe_mod
     end subroutine
 
     subroutine get_i64(self, name, x, valid, stat, errmsg)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         integer(int64), allocatable, intent(out) :: x(:)
         logical, allocatable, intent(out), optional :: valid(:)
@@ -1751,7 +1751,7 @@ module dataframe_mod
     end subroutine
 
     subroutine get_r32(self, name, x, valid, stat, errmsg)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         real(real32), allocatable, intent(out) :: x(:)
         logical, allocatable, intent(out), optional :: valid(:)
@@ -1763,7 +1763,7 @@ module dataframe_mod
     end subroutine
 
     subroutine get_r64(self, name, x, valid, stat, errmsg)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         real(real64), allocatable, intent(out) :: x(:)
         logical, allocatable, intent(out), optional :: valid(:)
@@ -1775,7 +1775,7 @@ module dataframe_mod
     end subroutine
 
     subroutine get_bool(self, name, x, valid, stat, errmsg)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         logical, allocatable, intent(out) :: x(:)
         logical, allocatable, intent(out), optional :: valid(:)
@@ -1787,7 +1787,7 @@ module dataframe_mod
     end subroutine
 
     subroutine get_string(self, name, x, valid, stat, errmsg)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         character(:), allocatable, intent(out) :: x(:)
         logical, allocatable, intent(out), optional :: valid(:)
@@ -1799,7 +1799,7 @@ module dataframe_mod
     end subroutine
 
     subroutine get_datetime(self, name, x, valid, stat, errmsg)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         type(datetime_t), allocatable, intent(out) :: x(:)
         logical, allocatable, intent(out), optional :: valid(:)
@@ -1811,7 +1811,7 @@ module dataframe_mod
     end subroutine
 
     subroutine get_duration(self, name, x, valid, stat, errmsg)
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: name
         type(duration_t), allocatable, intent(out) :: x(:)
         logical, allocatable, intent(out), optional :: valid(:)
@@ -1824,7 +1824,7 @@ module dataframe_mod
 
     subroutine write_csv(self, path, delimiter, has_header, null_value, stat, errmsg)
         !! Write a CSV file, replacing any that's already there
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         character(*), intent(in) :: path
         character, intent(in), optional :: delimiter
         logical, intent(in), optional :: has_header
@@ -1848,7 +1848,7 @@ module dataframe_mod
 
     subroutine write_df(self, unit, iotype, v_list, iostat, iomsg)
         !! Print as an aligned table
-        class(DataFrame), intent(in) :: self
+        class(dataframe_t), intent(in) :: self
         integer, intent(in) :: unit
         character(*), intent(in) :: iotype
         integer, intent(in) :: v_list(:)

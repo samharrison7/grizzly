@@ -30,16 +30,16 @@ module suite_grouping
 
     subroutine test_group_by(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, g
+        type(dataframe_t) :: df, g
         integer(int64), allocatable :: n(:)
         integer, allocatable :: i4(:)
         real(dp), allocatable :: x(:)
         character(:), allocatable :: s(:)
 
-        df = DataFrame([column_t(['b', 'a', 'b', 'a', 'b'], 'key'), column_t([1, 2, 3, 4, 6], 'i'), &
-                        column_t([1.0_dp, 5.0_dp, 2.0_dp, 9.0_dp, 6.0_dp], 'x'), &
-                        column_t(['p', 'q', 'o', 'z', 'r'], 's'), &
-                        column_t([.true., .true., .false., .true., .true.], 'l')])
+        df = dataframe_t([column_t(['b', 'a', 'b', 'a', 'b'], 'key'), column_t([1, 2, 3, 4, 6], 'i'), &
+                          column_t([1.0_dp, 5.0_dp, 2.0_dp, 9.0_dp, 6.0_dp], 'x'), &
+                          column_t(['p', 'q', 'o', 'z', 'r'], 's'), &
+                          column_t([.true., .true., .false., .true., .true.], 'l')])
         g = df%group_by('key', [sum(col('i')), mean(col('x')), min(col('i')), max(col('s')), &
                                 count(col('x')), std(col('x')), var(col('x')), median(col('x')), &
                                 first_value(col('i')), last_value(col('s')), row_count(), &
@@ -80,7 +80,7 @@ module suite_grouping
 
     subroutine test_group_by_nulls(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, g
+        type(dataframe_t) :: df, g
         real(dp) :: nan
         real(dp), allocatable :: x(:)
         integer(int64), allocatable :: n(:)
@@ -89,9 +89,9 @@ module suite_grouping
         logical, parameter :: T = .true., F = .false.
 
         ! Key 1 has 10 and a null, key null has 20 and 30, and key 2 has only a null
-        df = DataFrame([column_t([1, 0, 1, 0, 2], 'k', valid=[T, F, T, F, T]), &
-                        column_t([10.0_dp, 20.0_dp, 0.0_dp, 30.0_dp, 0.0_dp], 'x', valid=[T, T, F, T, F]), &
-                        column_t(['a', 'c', ' ', 'b', ' '], 's', valid=[T, T, F, T, F])])
+        df = dataframe_t([column_t([1, 0, 1, 0, 2], 'k', valid=[T, F, T, F, T]), &
+                          column_t([10.0_dp, 20.0_dp, 0.0_dp, 30.0_dp, 0.0_dp], 'x', valid=[T, T, F, T, F]), &
+                          column_t(['a', 'c', ' ', 'b', ' '], 's', valid=[T, T, F, T, F])])
         g = df%group_by('k', [mean(col('x')), sum(col('x')), count(col('x')), row_count(), min(col('s')), &
                               std(col('x')), median(col('x')), last_value(col('x')), min(col('x'))])
         call check(error, g%nrows == 3 .and. .not. g%columns(1)%is_valid(2), 'null is a group')
@@ -113,7 +113,7 @@ module suite_grouping
 
         nan = 0
         nan = nan / nan
-        df = DataFrame([column_t([nan, 0.0_dp, nan, -0.0_dp], 'k'), column_t([nan, 1.0_dp, 2.0_dp, nan], 'x')])
+        df = dataframe_t([column_t([nan, 0.0_dp, nan, -0.0_dp], 'k'), column_t([nan, 1.0_dp, 2.0_dp, nan], 'x')])
         g = df%group_by('k', [min(col('x')), median(col('x')), max(col('x'))])
         call check(error, g%nrows == 2, 'NaNs are one group, as are 0 and -0')
         call g%get('x_min', x);    call check(error, all(x == [2, 1]), 'min ignores NaN')
@@ -125,7 +125,7 @@ module suite_grouping
         !! Enough groups for the hash tables to grow
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: n = 30000, ng = 10000
-        type(DataFrame) :: df, g
+        type(dataframe_t) :: df, g
         character(12) :: text(n)
         integer(int64) :: k(n)
         integer(int64), allocatable :: total(:), key(:)
@@ -134,7 +134,7 @@ module suite_grouping
             k(i) = (mod(i - 1, ng) - ng/2) * 1234567890123_int64
             write(text(i), '(a,i0)') 'site', mod(i - 1, ng)
         end do
-        df = DataFrame([column_t(k, 'k'), column_t(text, 's'), column_t([(i, i=1,n)], 'i')])
+        df = dataframe_t([column_t(k, 'k'), column_t(text, 's'), column_t([(i, i=1,n)], 'i')])
         g = df%group_by('k', [sum(col('i'))])
         call g%get('i_sum', total); call g%get('k', key)
         call check(error, g%nrows == ng, 'number of integer groups')
@@ -150,7 +150,7 @@ module suite_grouping
 
     subroutine test_group_by_errors(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, g
+        type(dataframe_t) :: df, g
         integer :: stat
         character(200) :: msg
         df = example()
@@ -170,7 +170,7 @@ module suite_grouping
         !! and the types of the keys. Compare them all to adding up in a simple loop
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: n = 150000, distinct(5) = [1, 7, 5000, 60000, 1000000]
-        type(DataFrame) :: df, g
+        type(dataframe_t) :: df, g
         integer(int64), allocatable :: key(:), other(:)
         real(dp), allocatable :: x(:), r(:)
         logical, allocatable :: has_key(:), has_x(:)
@@ -189,9 +189,9 @@ module suite_grouping
                 write(text(i), '(a,i0)') 'a longer key ', key(i)
                 r(i) = key(i) / 8.0_dp
             end do
-            df = DataFrame([column_t(key, 'i', has_key), column_t(key * 1000000007_int64 * 1000, 'wide', has_key), &
-                            column_t(r, 'r', has_key), column_t(text, 's', has_key), column_t(other, 'o'), &
-                            column_t(x, 'x', has_x), column_t(int(x), 'n')])
+            df = dataframe_t([column_t(key, 'i', has_key), column_t(key * 1000000007_int64 * 1000, 'wide', has_key), &
+                              column_t(r, 'r', has_key), column_t(text, 's', has_key), column_t(other, 'o'), &
+                              column_t(x, 'x', has_x), column_t(int(x), 'n')])
             do kind = 1, 6
                 select case (kind)
                 case (1); g = group('i')
@@ -210,7 +210,7 @@ module suite_grouping
 
         function group(names) result(out)
             character(*), intent(in) :: names
-            type(DataFrame) :: out
+            type(dataframe_t) :: out
             out = df%group_by(names, [row_count(), sum(col('x')), count(col('x')), mean(col('x')), min(col('x')), &
                                       max(col('n')), var(col('x')), median(col('x')), first_value(col('x')), &
                                       last_value(col('n')), sum(col('n')), min(col('s')), max(-col('x')) .as. 'neg', &
@@ -218,7 +218,7 @@ module suite_grouping
         end function
 
         subroutine compare(g, both, label)
-            type(DataFrame), intent(in) :: g
+            type(dataframe_t), intent(in) :: g
             logical, intent(in) :: both         !! Is o a key as well?
             character(*), intent(in) :: label
             integer, allocatable :: number(:,:), rows(:), m(:), big(:), last(:)
@@ -285,7 +285,7 @@ module suite_grouping
         !! Grouping by strings must be the same as grouping by the numbers they're made from
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: ROWS = 100000, NGROUPS(3) = [50, 5000, 80000], WIDTHS(3) = [6, 14, 30]
-        type(DataFrame) :: df, by_number, by_string
+        type(dataframe_t) :: df, by_number, by_string
         character(30), allocatable :: s(:)
         logical, allocatable :: valid(:)
         integer(int64), allocatable :: a(:), b(:)
@@ -300,8 +300,8 @@ module suite_grouping
                 end do
                 do nulls = 0, 1
                     valid = [(nulls == 0 .or. mod(i, 11) /= 3, i = 1, ROWS)]
-                    df = DataFrame([column_t([(mod(i * 7919_int64, int(NGROUPS(g), int64)), i = 1, ROWS)], 'n', valid), &
-                                    column_t(s, 's', valid), column_t([(real(i, dp), i = 1, ROWS)], 'x')])
+                    df = dataframe_t([column_t([(mod(i * 7919_int64, int(NGROUPS(g), int64)), i = 1, ROWS)], 'n', valid), &
+                                      column_t(s, 's', valid), column_t([(real(i, dp), i = 1, ROWS)], 'x')])
                     by_number = df%group_by('n', [row_count(), sum(col('x')) .as. 'x'])
                     by_string = df%group_by('s', [row_count(), sum(col('x')) .as. 'x'])
                     call check(error, by_string%nrows == by_number%nrows, 'number of groups')
@@ -332,14 +332,14 @@ module suite_grouping
     subroutine test_group_by_strings(error)
         !! Strings of all lengths, as up to 8 characters are handled differently
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, g
+        type(dataframe_t) :: df, g
         character(:), allocatable :: s(:)
         integer(int64), allocatable :: n(:), offsets(:)
         character(:), allocatable :: chars
         integer :: length
 
-        df = DataFrame([column_t([character(4) :: 'a', 'b', ' ', 'a', 'ab', ' ', 'b'], 's', &
-                                 [.true., .true., .true., .true., .true., .false., .true.])])
+        df = dataframe_t([column_t([character(4) :: 'a', 'b', ' ', 'a', 'ab', ' ', 'b'], 's', &
+                                   [.true., .true., .true., .true., .true., .false., .true.])])
         g = df%group_by('s', [row_count()])
         call g%get('row_count', n)
         call check(error, size(n) == 5, 'an empty string is not null')
@@ -349,7 +349,7 @@ module suite_grouping
             ! These differ in the last character, or only by a trailing blank
             chars = repeat('x', length)//repeat('x', length-1)//'y'//repeat('x', length)//' '
             offsets = [0, length, 2*length, 3*length + 1]
-            df = DataFrame([string_column(offsets, chars, 's')])
+            df = dataframe_t([string_column(offsets, chars, 's')])
             g = df%group_by('s', [row_count()])
             call g%get('row_count', n)
             call check(error, size(n) == 2, 'strings with trailing blanks')
@@ -361,7 +361,7 @@ module suite_grouping
 
     subroutine test_aggregate(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, t
+        type(dataframe_t) :: df, t
         real(dp), allocatable :: x(:)
         integer(int64), allocatable :: n(:)
         integer, allocatable :: i(:)
@@ -404,9 +404,9 @@ module suite_grouping
 
         nan = 0
         nan = nan / nan
-        df = DataFrame([column_t([nan, 3.0_dp, 1.0_dp], 'x'), column_t([nan, nan, nan], 'y'), &
-                        column_t([1.0, 2.0, 0.5], 'r4'), &
-                        column_t([datetime_t(2024, 1, 2), datetime_t(2023, 1, 1), datetime_t(2025, 1, 1)], 'when')])
+        df = dataframe_t([column_t([nan, 3.0_dp, 1.0_dp], 'x'), column_t([nan, nan, nan], 'y'), &
+                          column_t([1.0, 2.0, 0.5], 'r4'), &
+                          column_t([datetime_t(2024, 1, 2), datetime_t(2023, 1, 1), datetime_t(2025, 1, 1)], 'when')])
         t = df%aggregate([min(col('x')), max(col('x')), min(col('y')), median(col('x')), sum(col('x')), &
                           min(col('r4')), max(col('when'))])
         call check(error, t%columns(1)%r64(1) == 1 .and. t%columns(2)%r64(1) == 3, 'min and max ignore NaN')
@@ -420,7 +420,7 @@ module suite_grouping
         t = df%aggregate([col('flow')], stat, msg);       call check(error, stat /= 0, 'not an aggregate')
         t = df%aggregate([max(col('id')), max(col('id'))], stat, msg)
         call check(error, stat /= 0, 'duplicate names')
-        df = DataFrame()
+        df = dataframe_t()
         t = df%aggregate([row_count()], stat, msg);       call check(error, stat /= 0, 'no columns')
 
       contains
@@ -434,7 +434,7 @@ module suite_grouping
         !! Enough rows for threads, and for the median to use a sample
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: n = 300001
-        type(DataFrame) :: df, t, g
+        type(dataframe_t) :: df, t, g
         real(dp), allocatable :: x(:), y(:)
         logical, allocatable :: valid(:)
         integer :: i, shape
@@ -458,7 +458,7 @@ module suite_grouping
                 end select
             end do
             write(label, '(a,i0)') ', data ', shape
-            df = DataFrame([column_t(x, 'x', valid), column_t(spread(1, 1, n), 'one')])
+            df = dataframe_t([column_t(x, 'x', valid), column_t(spread(1, 1, n), 'one')])
             t = df%aggregate([median(col('x')), sum(col('x')), std(col('x')), min(col('x')), max(col('x')), &
                               count(col('x')), median(-col('x')) .as. 'neg'])
             y(:count(valid)) = pack(x, valid)
@@ -477,10 +477,10 @@ module suite_grouping
 
         ! A large value that doesn't vary much would lose everything if its squares were added up
         x = [(1e9_dp + mod(i, 2), i = 1, n)]
-        df = DataFrame([column_t(x, 'x')])
+        df = dataframe_t([column_t(x, 'x')])
         call check(error, abs(df%var('x') - 0.25_dp) < 1e-5_dp, 'var of large values')
         x(n/2) = x(n/2) / 0.0_dp * 0
-        df = DataFrame([column_t(x, 'x')])
+        df = dataframe_t([column_t(x, 'x')])
         call check(error, ieee_is_nan(df%median('x')) .and. ieee_is_nan(df%std('x')) .and. df%min('x') == 1e9_dp, &
                    'one NaN')
 
@@ -488,10 +488,10 @@ module suite_grouping
 
         real(dp) function sorted_middle(x)
             real(dp), intent(in) :: x(:)
-            type(DataFrame) :: a
+            type(dataframe_t) :: a
             integer :: m
             m = size(x)
-            a = DataFrame([column_t(x, 'x')])
+            a = dataframe_t([column_t(x, 'x')])
             a = a%sort('x')
             sorted_middle = (a%columns(1)%r64((m + 1) / 2) + a%columns(1)%r64(m / 2 + 1)) / 2
         end function
@@ -500,7 +500,7 @@ module suite_grouping
 
     subroutine test_single_values(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         integer :: stat
         character(200) :: msg
         real(dp) :: x

@@ -56,7 +56,7 @@ module suite_columns
 
     subroutine test_get(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         integer(int32), allocatable :: i4(:)
         integer(int64), allocatable :: i8(:)
         real(sp), allocatable :: r4(:)
@@ -77,22 +77,22 @@ module suite_columns
         call check(error, r4(4) == 3.5 .and. .not. valid(3) .and. count(valid) == 3, &
                    'get real64 as real32, with valid')
 
-        df = DataFrame([column_t([1, 2], 'a', valid=[.false., .true.])])
+        df = dataframe_t([column_t([1, 2], 'a', valid=[.false., .true.])])
         call df%get('a', i4, valid=valid)
         call check(error, i4(1) == 0 .and. .not. valid(1) .and. valid(2), 'null integers with valid')
     end subroutine
 
     subroutine test_get_errors(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         integer, allocatable :: i4(:)
         real(sp), allocatable :: r4(:)
         character(:), allocatable :: s(:)
         character(200) :: msg
         integer :: stat
 
-        df = DataFrame([column_t([huge(1_int64), 1_int64], 'big'), column_t([1e300_dp, 0.0_dp], 'huge'), &
-                        column_t([1, 2], 'gap', valid=[.true., .false.])])
+        df = dataframe_t([column_t([huge(1_int64), 1_int64], 'big'), column_t([1e300_dp, 0.0_dp], 'huge'), &
+                          column_t([1, 2], 'gap', valid=[.true., .false.])])
         call df%get('nope', i4, stat=stat, errmsg=msg)
         call check(error, stat /= 0 .and. msg == 'no column called "nope"', 'missing column')
         call df%get('big', i4, stat=stat);  call check(error, stat /= 0 .and. .not. allocated(i4), 'int32 overflow')
@@ -105,7 +105,7 @@ module suite_columns
 
     subroutine test_view(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame), target :: df
+        type(dataframe_t), target :: df
         real(dp), pointer :: x(:)
         integer, pointer :: i(:)
         integer(int64), pointer :: i8(:)
@@ -133,7 +133,7 @@ module suite_columns
 
     subroutine test_print(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         df = example()
         print *, df
         print *, df%columns(2)
@@ -141,20 +141,20 @@ module suite_columns
 
     subroutine test_dataframe_errors(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df
+        type(dataframe_t) :: df
         integer :: stat
-        df = DataFrame([column_t([1, 2], 'a'), column_t([1, 2, 3], 'b')], stat)
+        df = dataframe_t([column_t([1, 2], 'a'), column_t([1, 2, 3], 'b')], stat)
         call check(error, stat /= 0, 'columns of different lengths')
-        df = DataFrame([column_t([1, 2], 'a'), column_t([1, 2], 'a')], stat)
+        df = dataframe_t([column_t([1, 2], 'a'), column_t([1, 2], 'a')], stat)
         call check(error, stat /= 0, 'duplicate names')
-        df = DataFrame([column_t ::], stat)
+        df = dataframe_t([column_t ::], stat)
         call check(error, stat /= 0, 'no columns')
     end subroutine
 
     subroutine test_names(error)
         !! names, drop and rename
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, out, none
+        type(dataframe_t) :: df, out, none
         character(:), allocatable :: names(:)
         character(200) :: msg
         integer :: stat
@@ -191,8 +191,8 @@ module suite_columns
         !! add_columns, keep_columns, drop_columns and rename_columns should give the same as the
         !! functions that make a copy, and change nothing if there's an error
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, none
-        type(DataFrame), target :: large
+        type(dataframe_t) :: df, none
+        type(dataframe_t), target :: large
         type(expr_t) :: new(2)
         type(column_t) :: columns(2), blank(1)
         integer, parameter :: N = 100000
@@ -210,7 +210,7 @@ module suite_columns
         call check(error, identical(df, with_these(columns)), 'add columns')
         call check(error, columns(1)%name == 'river' .and. columns(1)%nrows == 4, 'the new columns are copied')
         call none%add_columns(columns)
-        call check(error, identical(none, DataFrame(columns)), 'add columns to an empty dataframe')
+        call check(error, identical(none, dataframe_t(columns)), 'add columns to an empty dataframe')
 
         df = example()
         call df%keep_columns('tidal,id')
@@ -249,7 +249,7 @@ module suite_columns
         call check(error, stat(1) == 0, 'stat is zero if it works')
 
         blank(1) = column_t([(i, i=1,N)], 'id')
-        large = DataFrame(blank)
+        large = dataframe_t(blank)
         call large%view('id', before)
         call large%add_columns([col('id') * 2 .as. 'double'])
         call large%rename_columns('id', 'number')
@@ -261,21 +261,21 @@ module suite_columns
 
         function reshaped(new) result(out)
             type(expr_t), intent(in) :: new(:)
-            type(DataFrame) :: out
+            type(dataframe_t) :: out
             out = example()
             out = out%with_columns(new)
         end function
 
         function with_these(new) result(out)
             type(column_t), intent(in) :: new(:)
-            type(DataFrame) :: out
+            type(dataframe_t) :: out
             out = example()
             out = out%with_columns(new)
         end function
 
         function selected(names) result(out)
             character(*), intent(in) :: names
-            type(DataFrame) :: out
+            type(dataframe_t) :: out
             out = example()
             out = out%select(names)
         end function
@@ -285,7 +285,7 @@ module suite_columns
         !! Copies are shared between threads by column or by row, depending on how many there are
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: ROWS(4) = [10, 3000, 60000, 60000], COLS(4) = [70, 70, 70, 3]
-        type(DataFrame) :: df, out
+        type(dataframe_t) :: df, out
         type(column_t), allocatable :: columns(:)
         integer, allocatable :: x(:)
         character(8), allocatable :: text(:)
@@ -306,9 +306,9 @@ module suite_columns
                 case (2); columns(j) = column_t(text, name, valid=mod(x, j + 3) /= 0)
                 end select
             end do
-            df = DataFrame(columns)
+            df = dataframe_t(columns)
             do j = 1, COLS(k)
-                call check(error, same_column(df, j, columns(j)), 'DataFrame')
+                call check(error, same_column(df, j, columns(j)), 'dataframe_t')
             end do
             out = df%with_columns([lit(1) .as. 'new', lit(2) .as. 'c2'])
             call check(error, out%ncols == COLS(k) + 1, 'with_columns')
@@ -329,10 +329,10 @@ module suite_columns
       contains
 
         logical function same_column(df, j, column)
-            type(DataFrame), intent(in) :: df
+            type(dataframe_t), intent(in) :: df
             integer, intent(in) :: j
             type(column_t), intent(in) :: column
-            type(DataFrame) :: a, b
+            type(dataframe_t) :: a, b
             allocate(a%columns(1), b%columns(1))
             a%columns(1) = df%columns(j)
             b%columns(1) = column
@@ -344,7 +344,7 @@ module suite_columns
 
     subroutine test_drop_nulls(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, out, none
+        type(dataframe_t) :: df, out, none
         type(column_t) :: columns(3)
         integer, parameter :: N = 200000
         integer, allocatable :: x(:)
@@ -368,13 +368,13 @@ module suite_columns
         columns(1) = column_t(x, 'id')
         columns(2) = column_t(x, 'a', a)
         columns(3) = column_t(x, 'b', b)
-        df = DataFrame(columns)
+        df = dataframe_t(columns)
         call check(error, same(ids(df%drop_nulls()), pack(x, a .and. b)), 'many rows')
     end subroutine
 
     subroutine test_concat(error)
         type(error_type), allocatable, intent(out) :: error
-        type(DataFrame) :: df, out, frames(3), none
+        type(dataframe_t) :: df, out, frames(3), none
         type(column_t) :: c(1)
         real(dp), allocatable :: x(:)
         integer(int64), allocatable :: k(:)
@@ -410,16 +410,16 @@ module suite_columns
                    'a column with no values fits strings')
         call check(error, all(valid .eqv. [.false., .false., .true., .true.]), 'and is still null')
         c(1) = column_t([1, 2], 'x')
-        frames(1) = DataFrame(c)
+        frames(1) = dataframe_t(c)
         c(1) = column_t([3_int64], 'x')
-        frames(2) = DataFrame(c)
+        frames(2) = dataframe_t(c)
         out = concat(frames(:2))
         call out%get('x', k)
         call check(error, out%columns(1)%dtype == DT_INT64 .and. all(k == [1, 2, 3]), 'int32 and int64')
 
         ! Large enough for threads
         c(1) = column_t([(i, i=1,100001)], 'x', [(mod(i, 5) > 0, i=1,100001)])
-        frames(1) = DataFrame(c)
+        frames(1) = dataframe_t(c)
         frames(2) = frames(1)
         out = concat(frames(:2))
         call out%get('x', k, valid)
