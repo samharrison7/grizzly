@@ -213,6 +213,15 @@ module suite_columns
         call check(error, index(printed(df, style='plain'), LF//'123456789012345678901234567...'//LF) > 0, &
                    'cut long text in plain style')
 
+        ! describe fits with 100,000 rows and values in the thousands. With a longer name, only std
+        ! is left out
+        df = dataframe_t([column_t([(1000 + mod(i * 7919_int64, 100003_int64) / 13.0_dp, i = 1, 100000)], 'flow')])
+        text = printed(df%describe())
+        call check(error, index(text, ' std ') > 0 .and. index(text, '…') == 0, 'all of describe: '//LF//text)
+        df = df%rename('flow', 'river_flow')
+        text = printed(df%describe())
+        call check(error, index(text, '|    mean | … |     min |') > 0, 'describe without std: '//LF//text)
+
         call df%print(style='fancy', stat=stat)
         call check(error, stat /= 0, 'unknown style')
 

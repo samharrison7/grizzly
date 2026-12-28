@@ -19,6 +19,11 @@ module parallel_mod
     public :: threads_for, threads_for_blocks, block_start
 
     integer, parameter :: MIN_ROWS = 50000      !! Starting threads isn't worth it for fewer
+    integer, parameter :: ROWS_EACH = 5000
+        !! The fewest for one thread. This only matters with more than 10 threads. With 8 and 16 of
+        !! them, 10,000 or more made filters and joins of 100,000 to 500,000 rows slower. One reason
+        !! not to vary the number much is that gfortran's OpenMP stops threads when a loop uses
+        !! fewer than the last one, and then has to start them again
 
   contains
 
@@ -26,7 +31,7 @@ module parallel_mod
         !! How many threads to use for n rows
         integer, intent(in) :: n
         threads_for = 1
-        !$ if (n >= MIN_ROWS .and. .not. omp_in_parallel()) threads_for = omp_get_max_threads()
+        !$ if (n >= MIN_ROWS .and. .not. omp_in_parallel()) threads_for = min(omp_get_max_threads(), n / ROWS_EACH)
     end function
 
     integer function threads_for_blocks(n)

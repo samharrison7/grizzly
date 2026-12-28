@@ -341,7 +341,9 @@ module column_mod
         done = 0
         if (mod(skip, 8) == 0) then
             do k = 1, nrows / 8
-                valid(8*k-7:8*k) = BITS(:, iand(int(column%validity(skip/8 + k)), 255))
+                do i = 1, 8         ! LFortran 0.71 with --fast gets the wrong values from BITS(:, ...)
+                    valid(8*k-8+i) = BITS(i, iand(int(column%validity(skip/8 + k)), 255))
+                end do
             end do
             done = nrows / 8 * 8
         end if

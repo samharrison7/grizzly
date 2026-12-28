@@ -4,6 +4,7 @@ module suite_threads
     use testdrive, only: error_type, new_unittest, unittest_type
     use grizzly
     use csv_reader_mod, only: batch_size, min_block
+    use parallel_mod, only: threads_for
     use helpers, only: check, identical, LF, CSV_FILE, same, from_csv, write_csv, delete_csv
     !$ use omp_lib, only: omp_set_num_threads, omp_get_max_threads, omp_in_parallel
     implicit none
@@ -18,7 +19,24 @@ module suite_threads
         tests = [ &
             new_unittest('csv_threads', test_csv_threads), &
             new_unittest('lazy_threads', test_lazy_threads), &
-            new_unittest('threads', test_threads)]
+            new_unittest('threads', test_threads), &
+            new_unittest('threads_for', test_threads_for)]
+    end subroutine
+
+    subroutine test_threads_for(error)
+        !! Small dataframes don't use lots of threads. This only asks how many, without starting any
+        type(error_type), allocatable, intent(out) :: error
+        integer :: before
+        call check(error, threads_for(0) == 1 .and. threads_for(49999) == 1, 'one thread for few rows')
+        before = 1
+        !$ before = omp_get_max_threads()
+        !$ call omp_set_num_threads(64)
+        !$ call check(error, threads_for(50000) == 10 .and. threads_for(100000) == 20, 'at least 5000 rows each')
+        !$ call check(error, threads_for(320000) == 64 .and. threads_for(huge(1)) == 64, 'as many as are allowed')
+        !$ call omp_set_num_threads(4)
+        !$ call check(error, threads_for(50000) == 4, 'fewer threads than that')
+        !$ call omp_set_num_threads(before)
+        call check(error, before > 0, 'number of threads')
     end subroutine
 
     subroutine test_csv_threads(error)

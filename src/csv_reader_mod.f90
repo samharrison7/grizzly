@@ -286,7 +286,9 @@ module csv_reader_mod
 
         allocate(now, source=source%columns)
         now%active = .false.
-        now(source%wanted)%active = .true.
+        do j = 1, size(source%wanted)       ! LFortran 0.71 crashes with now(source%wanted)%active
+            now(source%wanted(j))%active = .true.
+        end do
         allocate(found_in(size(now)), source=0)
         allocate(again(size(now)), minus_zero(size(now)))
         do pass = 1, MAX_PASSES

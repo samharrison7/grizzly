@@ -20,6 +20,7 @@ module dataframe_mod
     private
 
     public :: dataframe_t, concat, move_column, move_columns, move_frame, stack
+    public :: longest_name      !! Only for names(). LFortran 0.71 can't link with --fast if it's private
 
     type :: ref_t
         type(column_t), pointer :: column => null()
@@ -1481,7 +1482,6 @@ module dataframe_mod
         real(real64), allocatable :: x(:,:)
         logical, allocatable :: valid(:,:)
         character(:), allocatable :: labels(:)
-        character(12), allocatable :: types(:)
         character(12) :: label
         integer :: i, j, k
 
@@ -1492,10 +1492,9 @@ module dataframe_mod
         end if
         numeric = pack([(j, j = 1, self%ncols)], [(any(self%columns(j)%dtype == &
                        [DT_INT32, DT_INT64, DT_REAL32, DT_REAL64]), j = 1, self%ncols)])
-        allocate(types(self%ncols), counts(self%ncols), nulls(self%ncols))
+        allocate(counts(self%ncols), nulls(self%ncols))
         allocate(x(self%ncols, NSTATS), valid(self%ncols, NSTATS))
         do j = 1, self%ncols
-            types(j) = dtype_name(self%columns(j)%dtype)
             nulls(j) = self%columns(j)%null_count
             counts(j) = self%nrows - nulls(j)
         end do
@@ -1532,18 +1531,18 @@ module dataframe_mod
             end do
         end if
 
-        allocate(columns(4 + NSTATS))
+        ! No types, so that it's usually narrow enough to print without leaving out any columns
+        allocate(columns(3 + NSTATS))
         ! Not self%names(), as gfortran 16.2 crashes when it compiles that here
         allocate(character(len=maxval([(len(self%columns(j)%name), j = 1, self%ncols)])) :: labels(self%ncols))
         do j = 1, self%ncols
             labels(j) = self%columns(j)%name
         end do
         columns(1) = column_t(labels, 'column')
-        columns(2) = column_t(types, 'type')
-        columns(3) = column_t(counts, 'count')
-        columns(4) = column_t(nulls, 'nulls')
+        columns(2) = column_t(counts, 'count')
+        columns(3) = column_t(nulls, 'nulls')
         do k = 1, NSTATS
-            columns(4+k) = column_t(x(:, k), trim(NAMES(k)), valid=valid(:, k))
+            columns(3+k) = column_t(x(:, k), trim(NAMES(k)), valid=valid(:, k))
         end do
         call move_columns(columns, out, stat, errmsg)
     end function
@@ -1978,7 +1977,9 @@ module dataframe_mod
     ! ---- Printing ----
 
     subroutine make_table(self, table, rows, width, plain)
-        !! Choose what to show. Columns are taken from each end in turn, until neither fits
+        !! Choose what to show. After the first column, they're taken from each end in turn, until
+        !! neither fits. The last column goes before the second, so that std is the first that
+        !! describe leaves out
         class(dataframe_t), intent(in) :: self
         type(table_t), intent(out) :: table
         integer, intent(in), optional :: rows, width
@@ -1998,7 +1999,7 @@ module dataframe_mod
         last = self%ncols + 1
         fits = .true.                               ! Could the next column from this end fit?
         do while (last - first > 1 .and. any(fits))
-            side = merge(1, 2, first <= self%ncols - last + 1)
+            side = merge(1, 2, first == 0 .or. first < self%ncols - last + 1)
             if (.not. fits(side)) side = 3 - side
             j = merge(first + 1, last - 1, side == 1)
             table%columns(j) = cells_of(self%columns(j), table%rows, plain)

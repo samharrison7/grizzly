@@ -265,7 +265,7 @@ Summarise the whole dataframe. The result has one row, with a column for each [a
 out = df%describe()
 ```
 
-Summarise every column. The result is a dataframe with a row for each one, so you can print it, filter it or write it to a file. It's often wider than the 100 characters that `print *, df%describe()` has room for, so use [`print`](#print) with a larger `width` to see all of it.
+Summarise every column. The result is a dataframe with a row for each one, so you can print it, filter it or write it to a file. If it has long names or large numbers, `std` is the first to be left out: use [`print`](#print) with a larger `width` to see it.
 
 ```{literalinclude} ../examples/describe.f90
 :start-after: "! describe"
@@ -277,7 +277,7 @@ Summarise every column. The result is a dataframe with a row for each one, so yo
 :language: text
 ```
 
-`q25` and `q75` are the first and third [quartiles](expressions.md#aggregates). Columns that aren't numbers only have a `type`, `count` and `nulls`, and the rest is null. `count` doesn't include nulls.
+`q25` and `q75` are the first and third [quartiles](expressions.md#aggregates). Columns that aren't numbers only have a `count` and `nulls`, and the rest is null. `count` doesn't include nulls.
 
 ## sum, mean, min, max, std, var, median, quantile, quartile and count
 

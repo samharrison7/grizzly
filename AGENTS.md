@@ -75,7 +75,7 @@ If code looks odd, check for a comment before you simplify it, as it might be a 
 - Add a test for every fix and feature, to the suite that fits best and to the list at the top of its file. For a fix, check that the test fails without it.
 - Use `check` from `test/helpers.f90`, not test-drive's own, which forgets earlier failures.
 - Don't run the tests twice at once in the same folder, such as with two compilers, as they write the same files.
-- Work is only shared between threads for at least 50,000 rows, so test anything parallel with more than that, and with different numbers of threads.
+- Work is only shared between threads for at least 50,000 rows, with at least 5,000 for each thread, so test anything parallel with more than that, and with different numbers of threads.
 
 ## Speed
 

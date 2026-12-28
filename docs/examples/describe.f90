@@ -1,11 +1,10 @@
 program describe
     use grizzly
     implicit none
-    type(dataframe_t) :: df, stats
+    type(dataframe_t) :: df
 
     df = read_csv('rivers.csv')
     ! describe
-    stats = df%describe()
-    call stats%print(width=120)
+    print *, df%describe()
     ! end describe
 end program
