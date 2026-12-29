@@ -28,6 +28,8 @@ Before you finish a change to `src`, run all of the tests with `test` and `test-
 | `src/mapping_mod.F90` | Mapping files into memory, for `read_csv`. It's preprocessed, as Windows can't do this |
 | `src/lazy_mod.f90` | `scan_csv`, for files that are larger than memory |
 | `src/print_mod.f90` | Printing tables |
+| `src/notebook_mod.F90` | What's different in a Jupyter notebook |
+| `recipe/` | The Conda packages: `grizzly-fortran`, built by gfortran, and `grizzly-fortran-notebook`, built by LFortran |
 | `src/parallel_mod.f90` | How work is shared between threads |
 | `test/suite_*.f90` | The tests, a file for each suite |
 
@@ -55,7 +57,7 @@ Each module starts with a comment about how it works. Read that before you chang
     - In tests, examples and docs, use `dp => real64`, as most users' code does. Integers are still `int64`.
 - Default integers are fine for row numbers, as a dataframe can have up to 2,147,483,647 rows. Use `int64` for anything that can be larger, such as sizes in bytes or products of row numbers.
 - Comments that start with `!!` are documentation, and go after the line that they describe. Some of these are used to make the docs. Explain why, not what, and mention the compiler and version for any workaround.
-- Every public procedure that can fail has optional `stat` and `errmsg` arguments. Call `raise` from `errors_mod`, then return. Without `stat`, it stops the program.
+- Every public procedure that can fail has optional `stat` and `errmsg` arguments. Call `raise` from `errors_mod`, then return. Without `stat`, it stops the program. If there's no `stat` to pass, call `stop_with`, not `error stop`, which would end a notebook's session.
 - Avoid names that clash with Fortran's own or that users are likely to use for variables, as `use grizzly` brings in everything that's public.
 
 ## Compiler problems to avoid
@@ -85,5 +87,6 @@ Grizzly aims to be at least as fast as Polars. Measure any change that's meant t
 ## Docs
 
 - If something that users see changes, update `README.md` and the page in `docs`.
-- The examples in `docs/examples` have their output next to them, in a `.txt` file. If you change one, or how Grizzly prints, update them with `pixi run bash docs/examples/run.sh`.
+- The examples in `docs/examples` have their output next to them, in a `.txt` file. If you change one, or how Grizzly prints, update them with `pixi run bash docs/examples/run.sh`. Do the same for the notebooks in `docs/notebooks`, with `pixi run -e notebooks run-notebooks`.
+- If you add a file to `src`, add it to `tools/sources.sh` too.
 - Use British spelling, short sentences and plain words.

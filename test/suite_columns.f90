@@ -26,6 +26,7 @@ module suite_columns
             new_unittest('in_place', test_in_place), &
             new_unittest('copies', test_copies), &
             new_unittest('drop_nulls', test_drop_nulls), &
+            new_unittest('head_tail', test_head_tail), &
             new_unittest('concat', test_concat)]
     end subroutine
 
@@ -221,6 +222,23 @@ module suite_columns
         df = df%rename('flow', 'river_flow')
         text = printed(df%describe())
         call check(error, index(text, '|    mean | … |     min |') > 0, 'describe without std: '//LF//text)
+
+        df = dataframe_t([column_t(['a<b & c>d', 'x        '], 'name'), column_t([1.5_dp, 2.25_dp], 'x & y', &
+                                                                                 valid=[.true., .false.])])
+        text = printed(df, style='html')
+        call check(error, text == '<table class="dataframe" cellpadding="5">'//LF// &
+            '<thead><tr><th style="text-align: left">name<br><small style="font-weight: normal">string</small></th>'// &
+            '<th style="text-align: right">x &amp; y<br><small style="font-weight: normal">real64</small></th>'// &
+            '</tr></thead>'//LF//'<tbody>'//LF// &
+            '<tr><td style="text-align: left">a&lt;b &amp; c&gt;d</td><td style="text-align: right">1.5</td></tr>'//LF// &
+            '<tr><td style="text-align: left">x</td><td style="text-align: right">null</td></tr>'//LF// &
+            '</tbody></table>'//LF//'<p>[2 rows x 2 columns]</p>'//LF, 'html: '//LF//text)
+        text = printed(wide, rows=2, style='html')
+        call check(error, index(text, '1</td></tr>'//LF//'<tr><td style="text-align: right">…</td></tr>'//LF) > 0, &
+                   'html with rows left out: '//LF//text)
+        text = printed(example(), width=1, style='html')
+        call check(error, index(text, '</th><th>…</th></tr>') > 0 .and. index(text, '1</td><td>…</td></tr>') > 0, &
+                   'html with columns left out: '//LF//text)
 
         call df%print(style='fancy', stat=stat)
         call check(error, stat /= 0, 'unknown style')
@@ -481,6 +499,45 @@ module suite_columns
             b%ncols = 1
             same_column = identical(a, b)
         end function
+    end subroutine
+
+    subroutine test_head_tail(error)
+        !! The first and last rows, including nulls and strings, which don't start at a multiple of 8
+        type(error_type), allocatable, intent(out) :: error
+        type(dataframe_t) :: df, none, out
+        integer, allocatable :: id(:)
+        character(12), allocatable :: text(:)
+        integer :: i, n
+
+        id = [(i, i=1,20)]
+        allocate(text(size(id)))
+        do i = 1, size(id)
+            write(text(i), '(a, i0)') repeat('x', mod(i, 5)), i
+        end do
+        df = dataframe_t([column_t(id, 'id'), column_t(text, 'text'), &
+            column_t(real(id, dp), 'x', valid=mod(id, 3) /= 0), column_t(mod(id, 2) == 0, 'even')])
+
+        do n = 0, 20
+            call check(error, identical(df%head(n), df%filter(id <= n)), 'head')
+            call check(error, identical(df%tail(n), df%filter(id > 20 - n)), 'tail')
+            if (n == 0) cycle
+            call check(error, identical(df%head(-n), df%filter(id <= 20 - n)), 'all but the last')
+            call check(error, identical(df%tail(-n), df%filter(id > n)), 'all but the first')
+        end do
+        call check(error, same(ids(df%head()), [1, 2, 3, 4, 5]), 'head is 5 rows by default')
+        call check(error, same(ids(df%tail()), [16, 17, 18, 19, 20]), 'tail is 5 rows by default')
+        call check(error, identical(df%head(21), df), 'head of more rows than there are')
+        call check(error, identical(df%tail(huge(1)), df), 'tail of more rows than there are')
+        out = df%head(0)
+        call check(error, out%nrows == 0 .and. out%ncols == 4, 'no rows, but still the columns')
+        out = df%head(-huge(1) - 1)
+        call check(error, out%nrows == 0 .and. out%ncols == 4, 'all but more rows than there are')
+        out = df%tail(-21)
+        call check(error, out%nrows == 0 .and. out%ncols == 4, 'all but more rows than there are, from the end')
+        out = none%head()
+        call check(error, out%nrows == 0 .and. out%ncols == 0, 'head of an empty dataframe')
+        out = none%tail(-1)
+        call check(error, out%nrows == 0 .and. out%ncols == 0, 'tail of an empty dataframe')
     end subroutine
 
     subroutine test_drop_nulls(error)

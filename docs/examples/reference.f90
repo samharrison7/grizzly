@@ -18,6 +18,7 @@ program reference
     call nulls()
     call join_rows()
     call join()
+    call head_tail()
     call sort()
     call group_by()
     call aggregate()
@@ -32,6 +33,7 @@ program reference
     call scan_write()
     call scan_types()
     call scan_select()
+    call scan_head()
 
   contains
 
@@ -215,6 +217,16 @@ program reference
         if (out%nrows /= 2 * df%nrows) error stop 'concat'
     end subroutine
 
+    subroutine head_tail()
+        ! head_tail
+        out = df%head()         ! The first 5 rows
+        out = df%tail(2)        ! The last 2
+        out = df%head(-2)       ! All but the last 2
+        out = df%tail(-4)       ! All but the first 4
+        ! end head_tail
+        if (out%nrows /= 2) error stop 'head_tail'
+    end subroutine
+
     subroutine sort()
         ! sort
         out = df%sort('flow')
@@ -354,6 +366,18 @@ program reference
         ! end scan_select
         out = scan%collect()
         if (out%ncols /= 2) error stop 'scan_select'
+    end subroutine
+
+    subroutine scan_head()
+        type(lazyframe_t) :: scan
+        ! scan_head
+        scan = scan_csv('rivers.csv')
+        scan = scan%filter(col('clean'))
+        scan = scan%head(2)
+        df = scan%collect()         ! Stops reading at the second clean row
+        ! end scan_head
+        if (df%nrows /= 2) error stop 'scan_head'
+        df = read_csv('rivers.csv')
     end subroutine
 
     subroutine scan_types()

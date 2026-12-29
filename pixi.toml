@@ -4,11 +4,24 @@
 #   pixi run -e flang test
 # To build the documentation:
 #   pixi run docs
+# To use Grizzly in Jupyter notebooks:
+#   pixi run -e notebooks lab
 [workspace]
 name = "grizzly"
 description = "Dataframes for Fortran"
 channels = ["conda-forge"]
 platforms = ["linux-64"]
+preview = ["pixi-build"]     # For the notebooks environment, which builds a package
+
+# The packages that other people can install, which recipe/recipe.yaml describes
+[package]
+name = "grizzly-fortran"
+
+[package.build]
+backend = { name = "pixi-build-rattler-build", version = "0.4.*" }
+
+[package.build.config]
+extra-input-globs = ["src/*", "tools/sources.sh", "recipe/*"]      # Build them again if these change
 
 [dependencies]
 fpm = ">=0.14"
@@ -75,6 +88,7 @@ LD_LIBRARY_PATH = "$CONDA_PREFIX/lib"
 python = "3.14.*"
 sphinx = "9.1.*"
 myst-parser = "5.2.*"
+myst-nb = "1.4.*"          # For the notebooks
 pydata-sphinx-theme = "0.25.*"
 sphinx-copybutton = "0.5.*"
 
@@ -83,10 +97,21 @@ ford = "~=7.0"                      # conda-forge's needs an older pygments than
 sphinx-fortran-domain = "==0.2.2"   # Young, so might change a lot between versions
 
 [feature.docs.tasks]
-docs = "sphinx-build -W docs docs/_build"
+docs = "sphinx-build -W docs docs/_build/html"
+
+# This builds the package that people use for their own notebooks, from recipe/recipe.yaml
+[feature.notebooks.dependencies]
+grizzly-fortran-notebook = { path = "." }
+nbconvert = "7.*"
+
+[feature.notebooks.tasks]
+lab = "jupyter lab docs/notebooks"
+# Run every notebook and save the output, for the docs
+run-notebooks = "jupyter nbconvert --to notebook --execute --inplace docs/notebooks/*.ipynb"
 
 [environments]
 default = ["gfortran"]
 ifx = ["ifx"]
 flang = ["flang"]
 docs = { features = ["docs"], no-default-feature = true }
+notebooks = { features = ["notebooks"], no-default-feature = true }

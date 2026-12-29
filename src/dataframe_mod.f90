@@ -14,7 +14,8 @@ module dataframe_mod
     use join_mod, only: match_rows, key_t, JOIN_KINDS
     use csv_writer_mod, only: csv_writer_t, open_writer, write_rows, close_writer
     use parallel_mod, only: threads_for, block_start
-    use print_mod, only: table_t, rows_to_show, page_width, is_style, write_table
+    use print_mod, only: table_t, rows_to_show, page_width, is_style, default_style, write_table, show_table
+    use notebook_mod, only: IN_NOTEBOOK
     use errors_mod, only: raise, clear_error
     implicit none
     private
@@ -75,6 +76,12 @@ module dataframe_mod
         generic :: drop_nulls => drop_nulls_one, drop_nulls_many
             !! `df%drop_nulls()` gives a new dataframe without the rows that have any nulls.
             !! `df%drop_nulls("river,flow")` only looks at these columns
+        procedure :: head => head_of
+            !! `df%head(10)` gives a new dataframe with only the first 10 rows, or 5 by default.
+            !! If there are fewer than that, it has all of them. `df%head(-10)` is all but the last 10
+        procedure :: tail => tail_of
+            !! `df%tail(10)` is the same for the last rows, which stay in the same order.
+            !! `df%tail(-10)` is all but the first 10
         procedure, private :: sort_one, sort_many
         generic :: sort => sort_one, sort_many
             !! `df%sort("site,date")` or `df%sort(["site", "date"], descending=[.true., .false.])`
@@ -127,7 +134,8 @@ module dataframe_mod
             !! `call df%write_csv("out.csv")` writes a CSV file
         procedure :: print => print_df
             !! `call df%print(rows, width, style, unit)` prints a table. Long ones are cut to the
-            !! first and last rows and columns, unless rows or width are -1. style is box or plain
+            !! first and last rows and columns, unless rows or width are -1. style is box,
+            !! plain or html
         procedure, private :: write => write_df
         generic :: write(formatted) => write
     end type
@@ -1017,6 +1025,48 @@ module dataframe_mod
             !$omp end parallel do
         end do
         call take_rows(self, mask, out)
+    end subroutine
+
+    function head_of(self, n) result(out)
+        class(dataframe_t), intent(in) :: self
+        integer, intent(in), optional :: n
+        type(dataframe_t) :: out
+        call take_range(self, 1, count_wanted(self, n), out)
+    end function
+
+    function tail_of(self, n) result(out)
+        class(dataframe_t), intent(in) :: self
+        integer, intent(in), optional :: n
+        type(dataframe_t) :: out
+        call take_range(self, self%nrows - count_wanted(self, n) + 1, self%nrows, out)
+    end function
+
+    pure integer function count_wanted(self, n) result(wanted)
+        !! The number of rows that head and tail should give
+        class(dataframe_t), intent(in) :: self
+        integer, intent(in), optional :: n
+        wanted = 5
+        if (present(n)) wanted = n
+        if (wanted < 0) then
+            wanted = max(self%nrows + wanted, 0)
+        else
+            wanted = min(wanted, self%nrows)
+        end if
+    end function
+
+    subroutine take_range(self, first, last, out)
+        !! Dataframe of the rows from first to last
+        class(dataframe_t), intent(in) :: self
+        integer, intent(in) :: first, last
+        type(dataframe_t), intent(inout) :: out
+        integer, allocatable :: rows(:)
+        integer :: i
+        if (self%ncols == 0) return     ! take needs at least one column
+        allocate(rows(last - first + 1))
+        do i = 1, size(rows)
+            rows(i) = first + i - 1
+        end do
+        call take(self, rows, out)
     end subroutine
 
     function concat(frames, stat, errmsg) result(out)
@@ -1976,22 +2026,23 @@ module dataframe_mod
 
     ! ---- Printing ----
 
-    subroutine make_table(self, table, rows, width, plain)
+    subroutine make_table(self, table, rows, width, style)
         !! Choose what to show. After the first column, they're taken from each end in turn, until
         !! neither fits. The last column goes before the second, so that std is the first that
         !! describe leaves out
         class(dataframe_t), intent(in) :: self
         type(table_t), intent(out) :: table
         integer, intent(in), optional :: rows, width
-        logical, intent(in) :: plain
+        character(*), intent(in) :: style
         character(60) :: footer
         integer :: added, border, first, gap, i, j, last, most, side, total
-        logical :: fits(2)
+        logical :: fits(2), plain
 
-        table%plain = plain
+        plain = style == 'plain'
+        table%style = style
         table%rows = rows_to_show(self%nrows, rows)
         allocate(table%columns(self%ncols))
-        most = page_width(width)
+        most = page_width(width, style)
         border = merge(2, 3, plain)                 ! How much wider a column is than its text
         gap = border + merge(3, 1, plain)           ! and a gap where there are more columns
         total = merge(-2, 1, plain)
@@ -2037,15 +2088,19 @@ module dataframe_mod
         integer :: ios, out
 
         call clear_error(stat)
-        how = 'box'
+        how = default_style(unit)
         if (present(style)) how = style
         if (.not. is_style(how)) then
-            call raise('there is no style called "'//how//'". Use box or plain', stat, errmsg)
+            call raise('there is no style called "'//how//'". Use box, plain or html', stat, errmsg)
             return
         end if
         out = output_unit
         if (present(unit)) out = unit
-        call make_table(self, table, rows, width, how == 'plain')
+        call make_table(self, table, rows, width, how)
+        if (IN_NOTEBOOK .and. how == 'html' .and. .not. present(unit)) then
+            call show_table(table)
+            return
+        end if
         call write_table(table, out, iostat=ios, iomsg=iomsg)
         if (ios /= 0) call raise('printing: '//trim(iomsg), stat, errmsg)
     end subroutine
@@ -2059,7 +2114,13 @@ module dataframe_mod
         integer, intent(out) :: iostat
         character(*), intent(inout) :: iomsg
         type(table_t) :: table
-        call make_table(self, table, plain=.false.)
+        if (IN_NOTEBOOK .and. unit == output_unit .and. iotype == 'LISTDIRECTED') then
+            call make_table(self, table, style='html')
+            call show_table(table)
+            iostat = 0
+            return
+        end if
+        call make_table(self, table, style='box')
         call write_table(table, unit, iotype, iostat, iomsg)
     end subroutine
 

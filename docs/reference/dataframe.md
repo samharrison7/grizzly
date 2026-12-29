@@ -6,7 +6,7 @@ A dataframe is an ordered set of named columns, all with the same number of rows
 
 Most functions here give a new dataframe and leave the original alone, which means copying the columns that stay the same. [Changing a dataframe in place](#changing-a-dataframe-in-place) avoids that.
 
-Everything on this page except `column_t` and `names` also takes [`stat` and `errmsg`](index.md#errors).
+Everything on this page except `column_t`, `names`, `head` and `tail` also takes [`stat` and `errmsg`](index.md#errors).
 
 ## Making a dataframe
 
@@ -205,6 +205,27 @@ Remove rows that have nulls. To replace nulls instead, use [`fill_null`](express
 :dedent:
 ```
 
+## head and tail
+
+```fortran
+out = df%head(n)
+out = df%tail(n)
+```
+
+Get the first or last rows, in the same order. If there are fewer than `n`, you get all of them.
+
+| Argument | Type | Meaning |
+|---|---|---|
+| `n` | integer, optional | How many rows. Default is 5. If it's negative, `head(-n)` is all but the last `n` rows, and `tail(-n)` is all but the first `n` |
+
+```{literalinclude} ../examples/reference.f90
+:start-after: "! head_tail"
+:end-before: "! end head_tail"
+:dedent:
+```
+
+To see the start and end of a dataframe without copying them, use [`print`](#print).
+
 ## sort
 
 ```fortran
@@ -370,9 +391,11 @@ Shows the dataframe as a table. `print *, df` leaves a blank line first, and `ca
 |---|---|---|
 | `rows` | integer, optional | The most rows to show. Use -1 for all of them. The default is up to 20, or the first and last 5 if there are more |
 | `width` | integer, optional | The most characters in a line. Use -1 for no limit. The default is the `COLUMNS` environment variable if that's set, or 100 |
-| `style` | character, optional | `'box'` (the default), or `'plain'` for no lines or types. Use that if `│` and `…` don't show properly |
+| `style` | character, optional | `'box'` (the default), `'plain'` or `'html'` |
 | `unit` | integer, optional | Print to this unit, such as an open file, rather than the screen |
 
+- **`'plain'`** has no lines or types. Use it if `│` and `…` don't show properly.
+- **`'html'`** is a table for a web page, such as `call df%print(style='html', unit=unit)`. The default width is 200, whatever `COLUMNS` is. In a [notebook](../notebooks/index.md), this is the default style, and shows the table itself.
 - **Reals** in a column all have the same number of decimals: enough for 6 significant figures of the largest, and at least 3 of the smallest. Use `get` or `write_csv` for exact values. Columns with very large or small values are shown like `1.5e+20`.
 - **Text** over 30 characters is cut short. New lines are shown as `\n` and tabs as `\t`.
 - **Emoji and wide characters**, such as Chinese, can put the lines slightly out.

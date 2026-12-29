@@ -7,16 +7,18 @@ module print_mod
     !! twice as wide, so tables with those can be slightly out.
     use, intrinsic :: iso_fortran_env, only: real64
     use, intrinsic :: ieee_arithmetic, only: ieee_is_nan, ieee_is_finite
+    use notebook_mod, only: IN_NOTEBOOK, show_html
     implicit none
     private
 
-    public :: cells_t, table_t, rows_to_show, page_width, display_width, cut, is_style, write_table, choose_format, &
-        real_text
+    public :: cells_t, table_t, rows_to_show, page_width, display_width, cut, is_style, default_style, write_table, &
+        show_table, choose_format, real_text
 
     integer, parameter :: MAX_ROWS = 20         !! Longer tables are cut short
     integer, parameter :: SHORT_ROWS = 10       !! to this many
     integer, parameter :: MAX_WIDTH = 30        !! Longer text is cut
     integer, parameter :: PAGE = 100            !! Width of the table, if nothing else says
+    integer, parameter :: HTML_PAGE = 200       !! The same for HTML, which can be scrolled
     integer, parameter :: DIGITS = 6            !! Significant figures
     character(*), parameter :: HEX = '0123456789abcdef'
 
@@ -38,7 +40,7 @@ module print_mod
         type(cells_t), allocatable :: columns(:)
         integer, allocatable :: show(:)         !! Which columns, with 0 for a gap
         integer, allocatable :: rows(:)         !! Which rows, with 0 for a gap
-        logical :: plain = .false.
+        character(5) :: style = 'box'
         character(:), allocatable :: footer
       contains
         procedure :: nlines
@@ -51,7 +53,15 @@ module print_mod
 
     pure logical function is_style(style)
         character(*), intent(in) :: style
-        is_style = style == 'box' .or. style == 'plain'
+        is_style = style == 'box' .or. style == 'plain' .or. style == 'html'
+    end function
+
+    pure function default_style(unit) result(style)
+        !! The style to use if there isn't a choice. unit is where to print to, if it was given
+        integer, intent(in), optional :: unit
+        character(5) :: style
+        style = 'box'
+        if (IN_NOTEBOOK .and. .not. present(unit)) style = 'html'
     end function
 
     pure function rows_to_show(nrows, rows) result(which)
@@ -75,10 +85,11 @@ module print_mod
         end if
     end function
 
-    integer function page_width(width)
+    integer function page_width(width, style)
         !! The most characters in a line. It's `width` if that's present (no limit if it's
-        !! negative), then the COLUMNS environment variable
+        !! negative), then the COLUMNS environment variable, which HTML ignores
         integer, intent(in), optional :: width
+        character(*), intent(in) :: style
         character(20) :: text
         integer :: stat
 
@@ -86,7 +97,8 @@ module print_mod
             page_width = merge(huge(1), width, width < 0)
             return
         end if
-        page_width = PAGE
+        page_width = merge(HTML_PAGE, PAGE, style == 'html')
+        if (style == 'html') return
         call get_environment_variable('COLUMNS', text, status=stat)
         if (stat /= 0) return
         read(text, '(i20)', iostat=stat) page_width
@@ -238,7 +250,11 @@ module print_mod
         class(table_t), intent(in) :: self
         nlines = 1
         if (size(self%show) == 0) return
-        nlines = size(self%rows) + merge(2, 6, self%plain)
+        select case (self%style)
+        case ('plain'); nlines = size(self%rows) + 2
+        case ('html');  nlines = size(self%rows) + 5
+        case default;   nlines = size(self%rows) + 6
+        end select
     end function
 
     function line(self, k) result(s)
@@ -248,9 +264,11 @@ module print_mod
         character(:), allocatable :: s
         integer :: header
 
-        if (k == self%nlines()) then
+        if (self%style == 'html') then
+            s = html_line(self, k)
+        else if (k == self%nlines()) then
             s = self%footer
-        else if (self%plain) then
+        else if (self%style == 'plain') then
             s = trim(cells_line(self, k - 1))
         else
             header = 4
@@ -266,6 +284,68 @@ module print_mod
                 s = cells_line(self, k - header)
             end if
         end if
+    end function
+
+    function html_line(self, k) result(s)
+        !! Line k of the table as HTML. The styles are here, not in a stylesheet, as notebooks
+        !! have their own and it would clash
+        type(table_t), intent(in) :: self
+        integer, intent(in) :: k
+        character(:), allocatable :: s
+        integer :: c, j, row
+
+        row = k - 3
+        if (k == self%nlines()) then
+            s = '<p>'//escaped(self%footer)//'</p>'
+        else if (k == 1) then
+            s = '<table class="dataframe" cellpadding="5">'   ! As in Pandas, so that themes know it
+        else if (k == 3) then
+            s = '<tbody>'
+        else if (row > size(self%rows)) then
+            s = '</tbody></table>'
+        else
+            s = '<tr>'
+            if (k == 2) s = '<thead><tr>'
+            do j = 1, size(self%show)
+                c = self%show(j)
+                if (c == 0) then
+                    s = s//merge('<th>', '<td>', k == 2)//'…'//merge('</th>', '</td>', k == 2)
+                    cycle
+                end if
+                s = s//merge('<th', '<td', k == 2)//' style="text-align: '
+                if (self%columns(c)%right) then
+                    s = s//'right">'
+                else
+                    s = s//'left">'
+                end if
+                if (k == 2) then
+                    s = s//escaped(self%columns(c)%name%s)//'<br><small style="font-weight: normal">'// &
+                        escaped(self%columns(c)%dtype%s)//'</small></th>'
+                else if (self%rows(row) == 0) then
+                    s = s//'…</td>'
+                else
+                    s = s//escaped(self%columns(c)%rows(row)%s)//'</td>'
+                end if
+            end do
+            s = s//'</tr>'
+            if (k == 2) s = s//'</thead>'
+        end if
+    end function
+
+    pure function escaped(text) result(s)
+        !! Text that's safe to put in HTML
+        character(*), intent(in) :: text
+        character(:), allocatable :: s
+        integer :: i
+        s = ''
+        do i = 1, len(text)
+            select case (text(i:i))
+            case ('&');   s = s//'&amp;'
+            case ('<');   s = s//'&lt;'
+            case ('>');   s = s//'&gt;'
+            case default; s = s//text(i:i)
+            end select
+        end do
     end function
 
     function rule(self, left, middle, right) result(s)
@@ -292,35 +372,37 @@ module print_mod
         integer, intent(in) :: i
         character(:), allocatable :: s
         integer :: j, c
+        logical :: plain
 
+        plain = self%style == 'plain'
         s = ''
         do j = 1, size(self%show)
             c = self%show(j)
-            if (self%plain) then
+            if (plain) then
                 if (j > 1) s = s//'  '
             else
                 s = s//'│ '
             end if
             if (c == 0) then
-                if (i == 0 .and. .not. self%plain) then
+                if (i == 0 .and. .not. plain) then
                     s = s//' '
                 else
-                    s = s//dots(self%plain)
+                    s = s//dots(plain)
                 end if
             else if (i > 0) then
                 if (self%rows(i) == 0) then
-                    s = s//aligned(dots(self%plain), self%columns(c))
+                    s = s//aligned(dots(plain), self%columns(c))
                 else
                     s = s//aligned(self%columns(c)%rows(i)%s, self%columns(c))
                 end if
-            else if (i == 0 .and. .not. self%plain) then
+            else if (i == 0 .and. .not. plain) then
                 s = s//aligned(self%columns(c)%dtype%s, self%columns(c))
             else
                 s = s//aligned(self%columns(c)%name%s, self%columns(c))
             end if
-            if (.not. self%plain) s = s//' '
+            if (.not. plain) s = s//' '
         end do
-        if (.not. self%plain) s = s//'│'
+        if (.not. plain) s = s//'│'
     end function
 
     function aligned(text, column) result(s)
@@ -335,6 +417,27 @@ module print_mod
             s = text//repeat(' ', space)
         end if
     end function
+
+    subroutine show_table(table)
+        !! Show a table as HTML in a notebook
+        type(table_t), intent(in) :: table
+        character(:), allocatable :: html, line, tmp
+        integer :: k, n
+
+        n = 0
+        allocate(character(len=10000) :: html)
+        do k = 1, table%nlines()
+            line = table%line(k)
+            if (n + len(line) > len(html)) then
+                allocate(character(len=2*(n + len(line))) :: tmp)
+                tmp(:n) = html(:n)
+                call move_alloc(tmp, html)
+            end if
+            html(n+1:n+len(line)) = line
+            n = n + len(line)
+        end do
+        call show_html(html(:n))
+    end subroutine
 
     subroutine write_table(table, unit, iotype, iostat, iomsg)
         !! Write a table to a unit. `iotype` is only for a write(formatted) procedure, which

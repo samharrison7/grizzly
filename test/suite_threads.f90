@@ -144,7 +144,7 @@ module suite_threads
         !! Scans must give exactly the same with any number of threads, and so must writing
         type(error_type), allocatable, intent(out) :: error
         integer, parameter :: n = 60000
-        type(dataframe_t) :: df, one(5), many(5)
+        type(dataframe_t) :: df, one(7), many(7)
         type(lazyframe_t) :: scan, step
         integer(int64) :: old_batch, old_block, old_mapped
         character(20) :: label
@@ -174,6 +174,11 @@ module suite_threads
             map_files = .false.
             many(5) = read_csv(CSV_FILE)
             map_files = .true.
+            step = scan%filter(col('x') > 0)
+            step = step%head(-20000)
+            many(6) = step%collect()
+            step = scan%tail(55000)
+            many(7) = step%collect()
             if (threads == 1) one = many
             call check(error, identical(many(4), many(5)), 'mapping the file changed the result')
             do j = 1, size(many)

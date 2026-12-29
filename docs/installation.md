@@ -100,6 +100,32 @@ Or use `pixi shell` to start a shell where you can use `fpm` by itself, and `exi
 
 Commit `pixi.toml` and `pixi.lock` with your project. Anyone else can then use `pixi run` straight away, and gets the same versions as you.
 
+(without-fpm)=
+### Without fpm
+
+If you use Make, CMake or just a compiler, Pixi can build Grizzly as a library instead. This is in a new project, but the last three lines work in one that you already have:
+
+```bash
+pixi init my_project
+cd my_project
+pixi workspace preview add pixi-build
+pixi add pkg-config
+pixi add grizzly-fortran --git https://github.com/samharrison7/grizzly
+```
+
+The package is called `grizzly-fortran`, as there's already a `grizzly` on conda-forge that isn't this one. In Fortran, it's still `use grizzly`. It comes with gfortran 16, as other compilers and older versions can't use the library.
+
+`pkg-config` gives the options that a compiler needs. Start a shell with `pixi shell`, then:
+
+```bash
+gfortran main.f90 $(pkg-config --cflags --libs grizzly-fortran) -o main
+./main
+```
+
+In CMake, use `pkg_check_modules(GRIZZLY REQUIRED IMPORTED_TARGET grizzly-fortran)` from its `FindPkgConfig` module, and link to `PkgConfig::GRIZZLY`. Add `-D CMAKE_Fortran_COMPILER=gfortran` when you configure it, as it might otherwise find another compiler on your computer.
+
+For Jupyter, there's [another package](notebooks/index.md).
+
 ### Intel ifx
 
 Add these packages instead of `gfortran` and `gxx`. They take about 3 GB:

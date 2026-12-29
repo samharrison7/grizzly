@@ -22,13 +22,14 @@ summary = high%group_by('river', [mean(col('flow')), row_count()])
 - **Works with your existing code:** copy a column to an ordinary array, or point at it without copying.
 - **Only needs a Fortran compiler:** gfortran, Intel ifx or LLVM Flang.
 
-New to Grizzly? Start with [](getting-started.md). To look something up, see the [reference](reference/index.md). To work on Grizzly itself, see [](developers.md).
+New to Grizzly? Start with [](getting-started.md). To try it in a Jupyter notebook, see [](notebooks/index.md). To look something up, see the [reference](reference/index.md). To work on Grizzly itself, see [](developers.md).
 
 ```{toctree}
 :hidden:
 
 getting-started
 installation
+notebooks/index
 reference/index
 developers
 ```

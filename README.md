@@ -86,6 +86,7 @@ df = df%rename('flow', 'discharge')
 df = df%drop_nulls()                                        ! Or drop_nulls('flow') to only look at flow
 df = df%with_columns([fill_null(col('flow'), 0) .as. 'flow'])
 df = concat([df_2024, df_2025])                             ! Rows of one after the other
+df = df%head(10)                                            ! The first 10 rows. tail gives the last ones
 ```
 
 `df%names()` gives an array of the column names.
@@ -154,7 +155,7 @@ scan = scan%group_by('river', [mean(col('flow')), row_count()])
 df = scan%collect()                     ! Nothing is read until here
 ```
 
-The steps are `filter`, `with_columns`, `select`, `group_by`, `aggregate` and `join` (to a dataframe that fits in memory). Finish with `collect` to get a dataframe, or `call scan%write_csv('out.csv')` to write the result straight to a file. Without `group_by`, that can be larger than memory too.
+The steps are `filter`, `with_columns`, `select`, `group_by`, `aggregate`, `join` (to a dataframe that fits in memory), `head` and `tail`. `head` stops reading once it has enough rows. Finish with `collect` to get a dataframe, or `call scan%write_csv('out.csv')` to write the result straight to a file. Without `group_by`, that can be larger than memory too.
 
 Column types come from a sample spread through the file. **If a value elsewhere doesn't fit, the file is read again with the right types**, so the result is still correct but takes up to about twice as long. To avoid that:
 
@@ -209,7 +210,7 @@ The dataframe must be a `target`, and the pointer is only usable until the dataf
 - **Compilers:** gfortran (11 to 16), Intel ifx (2026.0 to 2026.3) and LLVM Flang (20 to 23) are supported, and tested on Linux. With fpm:
   - **ifx** also needs Intel's C compiler, `icx`, to be installed. Add `--flag "-assume minus0"` if you need to keep the sign of minus zero.
   - **Flang** needs `--flag "-O3 -fopenmp"`. `--profile release` doesn't optimise with it, and fpm leaves out OpenMP without saying so if Flang's `omp_lib` module is missing. With `-fopenmp`, that's an error instead. The packages from [apt.llvm.org](https://apt.llvm.org) have the module (install `libomp-<version>-dev` too), but conda-forge's Flang 23 doesn't. [The Pixi environment](docs/developers.md) works around that.
-  - **LFortran** is experimental, and only works on one thread. Version 0.71 passes all of the tests with `--flag "--realloc-lhs-arrays --cpp --separate-compilation"`. Add `--fast --no-fast-math` to make it much faster, but not `--fast` on its own, which gets NaN wrong. It can't compile Grizzly with OpenMP, so you need your own copy of Grizzly without the `openmp` line in `fpm.toml`.
+  - **LFortran** is experimental, and only works on one thread. Version 0.71 passes all of the tests with `--flag "--realloc-lhs-arrays --cpp --separate-compilation"`. Add `--fast --no-fast-math` to make it much faster, but not `--fast` on its own, which gets NaN wrong. It can't compile Grizzly with OpenMP, so you need your own copy of Grizzly without the `openmp` line in `fpm.toml`. It can also run Grizzly in [Jupyter notebooks](docs/notebooks/index.md).
 
 ## Tests
 

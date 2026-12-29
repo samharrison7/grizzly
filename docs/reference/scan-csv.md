@@ -30,6 +30,8 @@ The arguments are the same as for [`read_csv`](read-csv.md), plus `reread`, whic
 | `scan%group_by(names, aggregates)` | Summarise groups |
 | `scan%aggregate(aggregates)` | Summarise all of the rows, as a single row |
 | `scan%join(other, on, how, suffix)` | Add the columns of a dataframe |
+| `scan%head(n)` | Keep the first rows |
+| `scan%tail(n)` | Keep the last rows |
 
 These work like the [dataframe versions](dataframe.md), except that `filter` and `with_columns` only take expressions, not arrays, and `filter` has no `columns`. Each one gives a new `lazyframe_t` and leaves the original as it was, so several results can start from the same scan. Fortran doesn't allow `scan%filter(...)%group_by(...)`, so put each step on its own line.
 
@@ -43,7 +45,24 @@ Use `select` to filter on a column that you don't want in the result:
 
 It also saves time, as columns that aren't used by it or an earlier step are never read.
 
-`join` is to a dataframe, which must fit in memory. It's matched with each batch separately, so it can't be a full join unless it comes after `group_by`. To save time, only include the rows and columns of the dataframe that you need.
+`join` is to a dataframe, which must fit in memory. It's matched with each batch separately, so it can't be a full join unless it comes after `group_by` or `tail(n)`. To save time, only include the rows and columns of the dataframe that you need.
+
+### head and tail
+
+`head(n)` stops reading once it has enough rows, so it's a quick way to look at the start of a very large file. Any `filter` before it is done first:
+
+```{literalinclude} ../examples/reference.f90
+:start-after: "! scan_head"
+:end-before: "! end scan_head"
+:dedent:
+```
+
+As the rest of the file isn't read:
+
+- **Types** come from the [sample](#column-types), and the rows that were read. A rare value later on could give `read_csv` a different type.
+- **Mistakes** later in the file, such as a row with too many values, aren't found.
+
+`tail(n)` has to read the whole file, but only the last `n` rows are kept in memory. As with [dataframes](dataframe.md#head-and-tail), `head(-n)` is all but the last `n` rows and `tail(-n)` is all but the first `n`. These read the whole file too.
 
 ## Getting the result
 
@@ -52,7 +71,7 @@ df = scan%collect()
 call scan%write_csv(path, delimiter, has_header, null_value)
 ```
 
-`collect` gives a dataframe, so the result must fit in memory. `write_csv` writes it to a file instead, with the same arguments as for a [dataframe](dataframe.md#write_csv). Without `group_by` or `aggregate`, it writes each batch as it goes, so the result can be any size:
+`collect` gives a dataframe, so the result must fit in memory. `write_csv` writes it to a file instead, with the same arguments as for a [dataframe](dataframe.md#write_csv). Without `group_by`, `aggregate` or `tail(n)`, it writes each batch as it goes, so the result can be any size:
 
 ```{literalinclude} ../examples/reference.f90
 :start-after: "! scan_write"
@@ -78,7 +97,7 @@ By default, **the file is read again**:
 2. It checks the rest of the file, so that it knows the right type for every column.
 3. It starts again from the beginning with those types.
 
-So the types are always the same as `read_csv` would give, and surprises never cause an error by themselves. The cost is that the scan takes up to about twice as long.
+So the types are always the same as `read_csv` would give, unless [`head`](#head-and-tail) stops early, and surprises never cause an error by themselves. The cost is that the scan takes up to about twice as long.
 
 ### Avoiding a second read
 
@@ -121,7 +140,9 @@ It can also happen the other way round. Steps are checked against the types from
 | `collect` without `group_by` or `aggregate` | The rows and columns that are left |
 | `group_by`, `aggregate` | A few numbers for each group |
 | Either of them with `median`, `quantile` or `quartile` | Every row of the columns that are used, after any `filter` |
-| `write_csv` without `group_by` or `aggregate` | A batch of rows |
+| `tail(n)` | `n` rows |
+| `head(-n)` with `write_csv` | `n` rows |
+| `write_csv` without any of these | A batch of rows |
 
 There's also about 20 to 100 MB for the batch that's being worked on.
 

@@ -31,6 +31,7 @@ module suite_lazy
             new_unittest('steps', test_steps), &
             new_unittest('filter_first', test_filter_first), &
             new_unittest('select', test_select), &
+            new_unittest('scan_head_tail', test_scan_head_tail), &
             new_unittest('groups', test_groups), &
             new_unittest('group_edges', test_group_edges), &
             new_unittest('late_types', test_late_types), &
@@ -384,6 +385,110 @@ module suite_lazy
             call normal_batches()
         end do
         call delete_csv()
+    end subroutine
+
+    subroutine test_scan_head_tail(error)
+        !! These have to carry on from one batch to the next
+        type(error_type), allocatable, intent(out) :: error
+        type(dataframe_t) :: df, high, want, got
+        type(lazyframe_t) :: scan, step
+        integer, parameter :: sizes(3) = [100, 3000, 1000000], rows(11) = &
+            [0, 1, 7, 150, 1999, 2000, 5000, -1, -150, -1999, -5000]
+        character(300) :: msg
+        character(12) :: label
+        integer :: k, i, n, stat
+
+        call write_rivers(2000)
+        df = read_csv(CSV_FILE)
+        high = df%filter(col('flow') > 600.0_dp)
+        do k = 1, size(sizes)
+            call small_batches(sizes(k), 10)
+            scan = scan_csv(CSV_FILE)
+            do i = 1, size(rows)
+                n = rows(i)
+                write(label, '(a, i0)') ' ', n
+                step = scan%head(n)
+                got = step%collect()
+                if (n == 0) then        ! Nothing is read that could correct the types from the tiny sample
+                    call check(error, all(got%shape == [0, 5]), 'head'//label)
+                else
+                    call check(error, identical(df%head(n), got), 'head'//label)
+                end if
+                call step%write_csv(OUT_FILE)
+                got = read_csv(OUT_FILE)
+                want = df%head(n)
+                call check(error, all(got%shape == want%shape), 'write head'//label)
+                if (want%nrows > 0) call check(error, identical(want, got), 'write head'//label)
+                step = scan%tail(n)
+                got = step%collect()
+                call check(error, identical(df%tail(n), got), 'tail'//label)
+                call step%write_csv(OUT_FILE)
+                got = read_csv(OUT_FILE)
+                want = df%tail(n)
+                call check(error, all(got%shape == want%shape), 'write tail'//label)
+
+                ! With steps before and after
+                step = scan%filter(col('flow') > 600.0_dp)
+                step = step%head(n)
+                step = step%with_columns([col('flow') * 2 .as. 'double'])
+                got = step%collect()
+                want = high%head(n)
+                want = want%with_columns([col('flow') * 2 .as. 'double'])
+                call check(error, identical(want, got), 'filter, head'//label)
+                step = scan%filter(col('flow') > 600.0_dp)
+                step = step%tail(n)
+                step = step%group_by('river', [row_count(), max(col('n'))])
+                got = step%collect()
+                want = high%tail(n)
+                want = want%group_by('river', [row_count(), max(col('n'))])
+                call check(error, identical(want, got), 'filter, tail, group'//label)
+            end do
+
+            step = scan%head()
+            got = step%collect()
+            call check(error, identical(df%head(5), got), 'head is 5 rows by default')
+            step = scan%tail()
+            got = step%collect()
+            call check(error, identical(df%tail(5), got), 'tail is 5 rows by default')
+            ! Rows 101 to 110, and then all but the first and last of those
+            step = scan%tail(-100)
+            step = step%head(10)
+            step = step%head(-1)
+            step = step%tail(-1)
+            got = step%collect()
+            want = df%head(109)
+            call check(error, identical(want%tail(8), got), 'several of them')
+            step = scan%group_by('river', [sum(col('n'))])
+            step = step%head(2)
+            got = step%collect()
+            want = df%group_by('river', [sum(col('n'))])
+            call check(error, identical(want%head(2), got), 'head after group_by')
+        end do
+
+        ! A mistake at the end of the file shows how far it was read
+        call small_batches(500, 60)
+        call write_csv('a,b'//LF//repeat('1,2'//LF, 3000)//'1,2,3'//LF)
+        scan = scan_csv(CSV_FILE)
+        step = scan%head(10)
+        got = step%collect(stat, msg)
+        call check(error, stat == 0 .and. got%nrows == 10, 'head stops early')
+        step = scan%tail(10)
+        got = step%collect(stat, msg)
+        call check(error, stat /= 0, 'tail reads everything')
+
+        ! The type has to change before there are enough rows, or after
+        call write_late(3000, '2.5')
+        df = read_csv(CSV_FILE)
+        scan = scan_csv(CSV_FILE)
+        step = scan%head(-10)
+        got = step%collect()
+        call check(error, identical(df%head(-10), got), 'head when the sample is wrong')
+        step = scan%tail(3500)
+        got = step%collect()
+        call check(error, identical(df%tail(3500), got), 'tail when the sample is wrong')
+        call normal_batches()
+        call delete_csv()
+        call delete_out()
     end subroutine
 
     subroutine test_select(error)

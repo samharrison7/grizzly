@@ -15,10 +15,11 @@ module column_mod
     use, intrinsic :: iso_fortran_env, only: int8, int32, int64, real32, real64, output_unit
     use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan, ieee_is_finite
     use datetime_mod
-    use errors_mod, only: raise, clear_error
+    use errors_mod, only: raise, clear_error, stop_with
+    use notebook_mod, only: IN_NOTEBOOK
     use parallel_mod, only: threads_for, block_start
-    use print_mod, only: cells_t, table_t, rows_to_show, display_width, cut, is_style, write_table, choose_format, &
-        real_text
+    use print_mod, only: cells_t, table_t, rows_to_show, display_width, cut, is_style, default_style, write_table, &
+        show_table, choose_format, real_text
     implicit none
     private
 
@@ -203,7 +204,7 @@ module column_mod
             end if
             self%i64(i) = 0
             if (.not. wanted) cycle
-            if (.not. is_real_datetime(data(i))) error stop 'grizzly: a datetime_t has a date or time that does not exist'
+            if (.not. is_real_datetime(data(i))) call stop_with('a datetime_t has a date or time that does not exist')
             self%i64(i) = to_microseconds(data(i))
         end do
         call init_column(self, DT_DATETIME, size(data), name, valid)
@@ -228,7 +229,7 @@ module column_mod
                     if (.not. valid(i)) cycle
                 end if
             end if
-            error stop 'grizzly: a duration_t is too long'
+            call stop_with('a duration_t is too long')
         end do
         call init_column(self, DT_DURATION, size(data), name, valid)
     end function
@@ -269,7 +270,7 @@ module column_mod
         integer(int8) :: bits
 
         if (size(valid) /= self%nrows) then
-            error stop 'grizzly: valid must be the same size as the data in column "'//self%name//'"'
+            call stop_with('valid must be the same size as the data in column "'//self%name//'"')
         end if
         if (allocated(self%validity)) deallocate(self%validity)
         self%null_count = count(.not. valid)
@@ -992,19 +993,19 @@ module column_mod
         end do
     end function
 
-    subroutine make_table(self, table, rows, plain)
+    subroutine make_table(self, table, rows, style)
         !! A table with only this column
         class(column_t), intent(in) :: self
         type(table_t), intent(out) :: table
         integer, intent(in), optional :: rows
-        logical, intent(in) :: plain
+        character(*), intent(in) :: style
         character(20) :: n
 
-        table%plain = plain
+        table%style = style
         table%rows = rows_to_show(self%nrows, rows)
         table%show = [1]
         allocate(table%columns(1))
-        table%columns(1) = cells_of(self, table%rows, plain)
+        table%columns(1) = cells_of(self, table%rows, style == 'plain')
         write(n, '(i0)') self%nrows
         table%footer = '['//trim(n)//' rows]'
         if (self%nrows == 1) table%footer = '[1 row]'
@@ -1023,15 +1024,19 @@ module column_mod
         integer :: ios, out
 
         call clear_error(stat)
-        how = 'box'
+        how = default_style(unit)
         if (present(style)) how = style
         if (.not. is_style(how)) then
-            call raise('there is no style called "'//how//'". Use box or plain', stat, errmsg)
+            call raise('there is no style called "'//how//'". Use box, plain or html', stat, errmsg)
             return
         end if
         out = output_unit
         if (present(unit)) out = unit
-        call make_table(self, table, rows, how == 'plain')
+        call make_table(self, table, rows, how)
+        if (IN_NOTEBOOK .and. how == 'html' .and. .not. present(unit)) then
+            call show_table(table)
+            return
+        end if
         call write_table(table, out, iostat=ios, iomsg=iomsg)
         if (ios /= 0) call raise('printing: '//trim(iomsg), stat, errmsg)
     end subroutine
@@ -1044,7 +1049,13 @@ module column_mod
         integer, intent(out) :: iostat
         character(*), intent(inout) :: iomsg
         type(table_t) :: table
-        call make_table(self, table, plain=.false.)
+        if (IN_NOTEBOOK .and. unit == output_unit .and. iotype == 'LISTDIRECTED') then
+            call make_table(self, table, style='html')
+            call show_table(table)
+            iostat = 0
+            return
+        end if
+        call make_table(self, table, style='box')
         call write_table(table, unit, iotype, iostat, iomsg)
     end subroutine
 

@@ -101,9 +101,36 @@ These pages are in `docs`, and parts of the reference come from comments in the 
 pixi run docs
 ```
 
-Then open `docs/_build/index.html`. Any warning, such as a broken link between pages, stops the build with an error. If a page's menu is out of date, use `pixi run docs -E -a` to build everything again.
+Then open `docs/_build/html/index.html`. Any warning, such as a broken link between pages, stops the build with an error. If a page's menu is out of date, use `pixi run docs -E -a` to build everything again.
 
 This has an environment of its own, `docs`, which doesn't include a compiler.
+
+The [notebooks](notebooks/index.md) are saved with their output, which the docs show as it is. After changing one, or how Grizzly prints, run them all again:
+
+```bash
+pixi run -e notebooks run-notebooks
+```
+
+To open them in JupyterLab, use `pixi run -e notebooks lab`. Both build Grizzly with LFortran first, if `src` has changed.
+
+A new file in `src` has to be added to `tools/sources.sh`, for this and for the examples in `docs/examples`.
+
+## Packages
+
+`recipe/recipe.yaml` makes two packages for Pixi and Conda. They're separate because a compiled Fortran library only works with the compiler that made it:
+
+| Package | Compiler | For |
+|---|---|---|
+| `grizzly-fortran` | gfortran, with OpenMP | [Programs that don't use fpm](installation.md#without-fpm) |
+| `grizzly-fortran-notebook` | LFortran | [Jupyter notebooks](notebooks/index.md), including the ones here |
+
+To build both and run their tests, which check that each can be installed and used:
+
+```bash
+pixi exec rattler-build build --recipe recipe/recipe.yaml --output-dir build/packages -c conda-forge
+```
+
+The version is in `recipe/recipe.yaml` as well as `fpm.toml`, so change both.
 
 ## Benchmarks
 

@@ -22,6 +22,11 @@ Ideas for later, in no particular order within each section. Delete them when th
 
 - Time zones, other date formats, and rounding times to the nearest hour, day or month.
 
+## Notebooks
+
+- **Plotting.** Build simple charts into Grizzly, such as lines, points and bars from the columns of a dataframe. LFortran can show SVG in a notebook, with `lfortran_display_data`.
+- **Report LFortran's problems** in `docs/notebooks/index.md`: `use` of a compiled module after the first cell, and `x ** n`.
+
 ## Compilers and testing
 
 - **Try Windows and macOS.** Grizzly has only been tested on Linux. `mapping_mod` has separate code for Windows, which has never been compiled there.
@@ -30,4 +35,6 @@ Ideas for later, in no particular order within each section. Delete them when th
 
 ## Releases
 
+- **Publish the packages** in `recipe` ready-made: a channel of our own on prefix.dev first, then conda-forge. People could then install them without building them or turning on Pixi's preview. conda-forge already has a different `grizzly`, so they're called `grizzly-fortran` for now.
+- **Add Grizzly to the fpm registry.**
 - Decide what the first alpha release needs, such as a changelog and version number.

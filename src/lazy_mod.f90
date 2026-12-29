@@ -8,6 +8,11 @@ module lazy_mod
     !! which are merged as more batches arrive. Any steps after that are done on the result.
     !! A join is to a dataframe in memory, so it can be done for each batch separately.
     !!
+    !! head stops reading once it has enough rows. tail can't start near the end, as only the
+    !! text before a newline says whether it's inside quotes, so it reads everything but only
+    !! keeps enough of the latest rows. With negative numbers, tail skips the first rows, and head
+    !! holds back the latest ones until there are enough after them.
+    !!
     !! Column types come from a sample of the file, so they could be wrong. If they are, the
     !! rest of the file is used to find the right types, without calculating anything, and
     !! then everything starts again. So the result is always the same as if every value had
@@ -26,7 +31,8 @@ module lazy_mod
 
     public :: lazyframe_t, scan_csv
 
-    integer, parameter :: FILTER_STEP = 1, WITH_STEP = 2, GROUP_STEP = 3, SELECT_STEP = 4, JOIN_STEP = 5
+    integer, parameter :: FILTER_STEP = 1, WITH_STEP = 2, GROUP_STEP = 3, SELECT_STEP = 4, JOIN_STEP = 5, &
+        HEAD_STEP = 6, TAIL_STEP = 7
 
     type :: step_t
         integer :: kind = 0
@@ -37,6 +43,7 @@ module lazy_mod
         logical :: is_list = .false.            !! There's one key, which may be a comma-separated list
         type(dataframe_t) :: other                !! What to join to, and how
         character(:), allocatable :: how, suffix
+        integer :: n = 0                        !! How many rows, for head and tail
     end type
 
     type :: lazyframe_t
@@ -63,6 +70,12 @@ module lazy_mod
         procedure, private :: join_one, join_many
         generic :: join => join_one, join_many
             !! `scan%join(sites, "site")` adds a step that joins to a dataframe
+        procedure :: head
+            !! `scan%head(10)` adds a step that keeps the first 10 rows, or 5 by default. The
+            !! file isn't read any further than that needs. `scan%head(-10)` is all but the last 10
+        procedure :: tail
+            !! `scan%tail(10)` adds a step that keeps the last 10 rows, and `scan%tail(-10)` is all
+            !! but the first 10. These read the whole file
         procedure :: collect
             !! `df = scan%collect()` reads the file, does the steps and gives a dataframe
         procedure :: write_csv
@@ -93,6 +106,12 @@ module lazy_mod
         type(dataframe_t), allocatable :: frames(:)
         integer :: n = 0
         integer(int64) :: nrows = 0
+    end type
+
+    type :: limit_t
+        !! How far head or tail has got on this pass through the file
+        integer :: left = 0         !! Rows that head can still keep, or that tail(-n) still has to skip
+        type(parts_t) :: held       !! The latest rows, which head(-n) might not keep
     end type
 
     integer(int64), parameter :: MIN_MERGE = 100000
@@ -217,6 +236,33 @@ module lazy_mod
         if (present(suffix)) out%steps(n)%suffix = trim(suffix)
     end function
 
+    function head(self, n) result(out)
+        class(lazyframe_t), intent(in) :: self
+        integer, intent(in), optional :: n
+        type(lazyframe_t) :: out
+        call add_limit(self, HEAD_STEP, out, n)
+    end function
+
+    function tail(self, n) result(out)
+        class(lazyframe_t), intent(in) :: self
+        integer, intent(in), optional :: n
+        type(lazyframe_t) :: out
+        call add_limit(self, TAIL_STEP, out, n)
+    end function
+
+    subroutine add_limit(self, kind, out, n)
+        class(lazyframe_t), intent(in) :: self
+        integer, intent(in) :: kind
+        type(lazyframe_t), intent(inout) :: out
+        integer, intent(in), optional :: n
+        type(expr_t), allocatable :: none(:)    ! Not none(0), as ifx tries to deallocate what's in it
+        allocate(none(0))
+        call add_step(self, kind, none, out)
+        if (.not. allocated(out%steps)) return
+        out%steps(size(out%steps))%n = 5
+        if (present(n)) out%steps(size(out%steps))%n = n
+    end subroutine
+
     subroutine add_step(self, kind, expressions, out, keys)
         !! Copy a scan and add a step to the end
         class(lazyframe_t), intent(in) :: self
@@ -297,10 +343,10 @@ module lazy_mod
             err = 'scan_csv has not been used'
             return
         end if
-        ! The first group_by, which is where the batches come together
+        ! The first group_by or tail, which is where the batches come together
         group = size(self%steps) + 1
         do k = size(self%steps), 1, -1
-            if (self%steps(k)%kind == GROUP_STEP) group = k
+            if (needs_all(self%steps(k))) group = k
         end do
 
         call start_pass(reader, self%source, err)
@@ -340,8 +386,9 @@ module lazy_mod
             !! The last two have no rows, and are what there is before and after the grouping
         type(parts_t) :: parts
         type(groups_t) :: groups
+        type(limit_t), allocatable :: limits(:)     !! For each step before the group
         character(150), allocatable :: reasons(:)   !! Why the types of columns changed
-        logical :: misfit, to_file, is_grouped
+        logical :: misfit, to_file, is_grouped, stopped
         integer :: first, j, k, pass
 
         to_file = present(path) .and. group > size(self%steps)
@@ -367,8 +414,14 @@ module lazy_mod
             end if
             is_grouped = .false.
             if (group <= size(self%steps) .and. .not. misfit) then
-                call prepare_groups(self, group, before, groups, is_grouped)
+                if (self%steps(group)%kind == GROUP_STEP) call prepare_groups(self, group, before, groups, is_grouped)
             end if
+            if (allocated(limits)) deallocate(limits)
+            allocate(limits(group - 1))
+            do k = 1, group - 1
+                limits(k)%left = abs(max(self%steps(k)%n, -huge(1)))
+            end do
+            stopped = .false.
             call start_pass(reader, self%source, err)
             if (to_file .and. .not. misfit) then
                 call open_writer(writer, path, empty%columns, err, delimiter, has_header, null_value, &
@@ -377,6 +430,14 @@ module lazy_mod
             end if
             do
                 if (len(err) > 0) return
+                if (.not. misfit) then
+                    ! Is there a head that has all of its rows?
+                    do k = 1, group - 1
+                        if (self%steps(k)%kind /= HEAD_STEP .or. self%steps(k)%n < 0) cycle
+                        if (limits(k)%left == 0) stopped = .true.
+                    end do
+                    if (stopped) exit
+                end if
                 call next_batch(reader, self%source, columns, blocks, err)
                 if (len(err) > 0) then
                     err = 'reading "'//self%source%path//'": '//err
@@ -404,7 +465,11 @@ module lazy_mod
                     if (k == group .and. is_grouped) then
                         call add_groups(groups, batch, parts, err)
                     else if (k < group) then
-                        call do_step(self%steps(k), batch, err)
+                        if (any(self%steps(k)%kind == [HEAD_STEP, TAIL_STEP])) then
+                            call limit_batch(self%steps(k), limits(k), batch)
+                        else
+                            call do_step(self%steps(k), batch, err)
+                        end if
                     end if
                     if (len(err) > 0) return
                 end do
@@ -414,11 +479,15 @@ module lazy_mod
                     if (len(err) > 0) err = 'writing "'//trim(path)//'": '//err
                 else
                     call add_part(parts, batch)
+                    if (group <= size(self%steps)) then
+                        if (self%steps(group)%kind == TAIL_STEP) call keep_last(parts, self%steps(group)%n)
+                    end if
                     if (parts%nrows > huge(1) - 1) err = 'the result has too many rows for a dataframe'
                 end if
             end do
 
-            if (.not. misfit) then
+            ! If it stopped early, the sample says more about the file than the rows that were read
+            if (.not. (misfit .or. stopped)) then
                 ! Did the sample say that a column needs a type which takes more than it does?
                 do j = 1, size(columns)
                     if (.not. (needed(j) .and. columns(j)%sampled) .or. columns(j)%seen == columns(j)%dtype) cycle
@@ -580,13 +649,13 @@ module lazy_mod
         call to_frame(self%source, columns, blocks, after)
         grouped = .false.
         do k = 1, size(self%steps)
-            if (self%steps(k)%kind == GROUP_STEP .and. .not. grouped) then
+            if (needs_all(self%steps(k)) .and. .not. grouped) then
                 before = after
                 grouped = .true.
             end if
             if (self%steps(k)%kind == JOIN_STEP .and. .not. grouped) then
                 if (self%steps(k)%how == 'full') then
-                    err = 'a scan can only have a full join after group_by, as it needs all of the rows'
+                    err = 'a scan can only have a full join after group_by or tail, as it needs all of the rows'
                     return
                 end if
             end if
@@ -750,6 +819,7 @@ module lazy_mod
         character(:), allocatable :: names(:)
         integer :: stat
 
+        stat = 0
         select case (step%kind)
         case (FILTER_STEP)
             new = df%filter(step%expressions(1), stat=stat, errmsg=msg)
@@ -762,6 +832,10 @@ module lazy_mod
                 call key_names(step, names)
                 new = df%select(names, stat=stat, errmsg=msg)
             end if
+        case (HEAD_STEP)
+            new = df%head(step%n)
+        case (TAIL_STEP)
+            new = df%tail(step%n)
         case (JOIN_STEP)
             if (step%is_list) then
                 new = df%join(step%other, step%keys(1)%tokens(1)%s, step%how, step%suffix, stat, msg)
@@ -784,6 +858,101 @@ module lazy_mod
         else
             call move_frame(new, df)
         end if
+    end subroutine
+
+    pure logical function needs_all(step)
+        !! Does this step need the batches to come together? Then the steps after it are done on
+        !! a dataframe
+        type(step_t), intent(in) :: step
+        needs_all = step%kind == GROUP_STEP .or. (step%kind == TAIL_STEP .and. step%n >= 0)
+    end function
+
+    subroutine limit_batch(step, limit, df)
+        !! Do head or tail(-n) for one batch
+        type(step_t), intent(in) :: step
+        type(limit_t), intent(inout) :: limit
+        type(dataframe_t), intent(inout) :: df
+        type(dataframe_t) :: new
+        integer :: n
+
+        if (step%kind == HEAD_STEP .and. step%n < 0) then
+            call hold_back(limit%held, limit%left, df)
+            return
+        end if
+        n = min(limit%left, df%nrows)
+        if (step%kind == HEAD_STEP) then
+            if (n < df%nrows) new = df%head(n)
+        else
+            if (n > 0) new = df%tail(-n)
+        end if
+        if (allocated(new%columns)) call move_frame(new, df)
+        limit%left = limit%left - n
+    end subroutine
+
+    subroutine hold_back(held, n, df)
+        !! Add a batch to the held rows. Replace it with those that aren't in the last n any more
+        type(parts_t), intent(inout) :: held
+        integer, intent(in) :: n
+        type(dataframe_t), intent(inout) :: df
+        type(parts_t) :: ready
+        type(dataframe_t) :: empty, part
+        integer(int64) :: spare
+        integer :: k, used
+
+        if (df%nrows == 0) return
+        empty = df%head(0)
+        call add_part(held, df)
+        spare = held%nrows - n
+        used = 0
+        do k = 1, held%n
+            if (held%frames(k)%nrows > spare) exit
+            spare = spare - held%frames(k)%nrows
+            call add_part(ready, held%frames(k))
+            used = k
+        end do
+        if (spare > 0) then
+            part = held%frames(used+1)%head(int(spare))
+            call add_part(ready, part)
+            part = held%frames(used+1)%tail(-int(spare))
+            call move_frame(part, held%frames(used+1))
+        end if
+        held%nrows = held%nrows - ready%nrows
+        call drop_parts(held, used)
+        if (ready%n == 0) then
+            call move_frame(empty, df)
+        else
+            call stack(ready%frames(:ready%n), df)
+        end if
+    end subroutine
+
+    subroutine keep_last(parts, n)
+        !! Drop the parts that aren't needed for the last n rows
+        type(parts_t), intent(inout) :: parts
+        integer, intent(in) :: n
+        integer :: k, used
+        used = 0
+        do k = 1, parts%n
+            if (parts%nrows - parts%frames(k)%nrows < n) exit
+            parts%nrows = parts%nrows - parts%frames(k)%nrows
+            used = k
+        end do
+        call drop_parts(parts, used)
+    end subroutine
+
+    subroutine drop_parts(parts, n)
+        !! Remove the first n dataframes from a list, whose rows aren't in parts%nrows any more
+        type(parts_t), intent(inout) :: parts
+        integer, intent(in) :: n
+        integer :: k
+        if (n == 0) return
+        do k = 1, parts%n
+            if (k <= parts%n - n) then
+                call move_frame(parts%frames(k+n), parts%frames(k))
+            else if (allocated(parts%frames(k)%columns)) then
+                deallocate(parts%frames(k)%columns)
+            end if
+        end do
+        parts%n = parts%n - n
     end subroutine
 
     subroutine key_names(step, names)

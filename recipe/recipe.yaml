@@ -1,0 +1,69 @@
+# The Conda packages, which Pixi can build too. There's one for each compiler, as a library and its
+# .mod files only work with the compiler that made them
+context:
+  version: "0.0.1"      # The same as in fpm.toml
+
+recipe:
+  name: grizzly-fortran
+  version: ${{ version }}
+
+source:
+  - path: ../src
+    target_directory: src
+  - path: ../tools/sources.sh
+  - path: ../LICENSE
+  - path: build_library.sh
+  - path: build_notebook.sh
+
+build:
+  number: 0
+
+outputs:
+  # Grizzly for programs, built by gfortran with OpenMP
+  - package:
+      name: grizzly-fortran
+    build:
+      script:
+        file: build_library.sh
+    requirements:
+      build:
+        - gfortran >=16.2,<17
+      run:
+        - gfortran >=16.2,<17     # Others might not be able to use the .mod files
+    tests:
+      - files:
+          recipe:
+            - test.f90
+        requirements:
+          run:
+            - pkg-config
+        script:
+          - gfortran test.f90 $(pkg-config --cflags --libs grizzly-fortran) -o test_grizzly
+          - ./test_grizzly
+    about:
+      summary: Dataframes for Fortran, built with gfortran
+      license: BSD-3-Clause
+      license_file: LICENSE
+
+  # A Jupyter kernel: Grizzly built by LFortran, and a file that tells Jupyter how to start LFortran
+  # with it loaded
+  - package:
+      name: grizzly-fortran-notebook
+    build:
+      script:
+        file: build_notebook.sh
+      dynamic_linking:
+        missing_dso_allowlist: ["*liblfortran_runtime*"]
+    requirements:
+      build:
+        - lfortran 0.71.*
+      run:
+        - lfortran 0.71.*         # It can only use .mod files from the same version
+        - jupyterlab
+    tests:
+      - script:
+          - jupyter kernelspec list | grep grizzly
+    about:
+      summary: Dataframes for Fortran in Jupyter notebooks, built with LFortran
+      license: BSD-3-Clause
+      license_file: LICENSE
